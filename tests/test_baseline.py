@@ -120,6 +120,43 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(sync.safe_rel("Albums\\artist\\track.flac"), Path("Albums/artist/track.flac"))
 
     @unittest.skipIf(sys.platform == "darwin", "Mac requires real mounted volumes")
+    def test_sync_coverage_counts_rows_not_unique_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            library, ipod = base / "library", base / "player"
+            library.mkdir()
+            (ipod / ".rockbox").mkdir(parents=True)
+            (ipod / "Music").mkdir()
+            (library / "sample.flac").write_bytes(b"selected audio")
+            report = base / "details.csv"
+            make_csv(report, ["Playlist", "Volgorde", "Titel", "Artiest", "Album", "Status", "Bibliotheek-pad"],
+                     [["Example", 1, "Song", "Artist", "Album", "OK", "sample.flac"],
+                      ["Example", 2, "Song", "Artist", "Album", "OK", "sample.flac"],
+                      ["Example", 3, "Missing", "Artist", "Album", "Geen betrouwbare match", ""],
+                      ["Second", 1, "Song", "Artist", "Album", "OK", "sample.flac"],
+                      ["Empty", 1, "Other", "Artist", "Album", "Geen betrouwbare match", ""]])
+            cmd = [sys.executable, str(SYNC), "--report", str(report), "--source", str(library), "--ipod", str(ipod),
+                   "--expected-playlists", "3"]
+            missing = base / "modpod-ontbrekende-tracks.csv"
+            preview = subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
+            self.assertIn("TOTAAL (playlistregels): 3/5 (60.0%)", preview)
+            self.assertFalse(missing.exists())
+            out = subprocess.run(cmd + ["--apply"], check=True, capture_output=True, text=True).stdout
+            self.assertIn("Example: 2/3 (66.7%)", out)
+            self.assertIn("Second: 1/1 (100.0%)", out)
+            self.assertIn("Empty: 0/1 (0.0%)", out)
+            self.assertIn("TOTAAL (playlistregels): 3/5 (60.0%) | 2 zonder betrouwbare match", out)
+            self.assertIn("Unieke audiobestanden op iPod voor deze playlists: 1", out)
+            self.assertIn("Gekopieerd/geactualiseerd: 1 audio, 0 cover/lyrics-bestanden.", out)
+            self.assertEqual((ipod / "Playlists" / "Spotify - Empty.m3u8").read_text(), "#EXTM3U\n")
+            with missing.open(encoding="utf-8", newline="") as fp:
+                rows = list(csv.DictReader(fp))
+            self.assertEqual([(r["Playlist"], r["Titel"]) for r in rows], [("Example", "Missing"), ("Empty", "Other")])
+            again = subprocess.run(cmd + ["--apply"], check=True, capture_output=True, text=True).stdout
+            self.assertIn("Gekopieerd/geactualiseerd: 0 audio, 0 cover/lyrics-bestanden.", again)
+            self.assertIn("TOTAAL (playlistregels): 3/5 (60.0%)", again)
+
+    @unittest.skipIf(sys.platform == "darwin", "Mac requires real mounted volumes")
     def test_sync_preview_and_optional_prune(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
