@@ -13,6 +13,7 @@ modPod rebuilds playlists from Spotify CSV exports against a local music library
 | `server/modpod-voortgang.py` | Stable v0.1: scan/cache audio metadata and produce playlist coverage and track paths |
 | `server/modpod-voortgang-v2.py` | Experimental identifier inventory and v0.1/v0.2 comparison (isolated reports) |
 | `server/modpod_match_v2.py` | Recording-aware matching engine |
+| `server/modpod-worklist.py` | Derive a deduplicated local review worklist and an apparently missing track list from experimental results |
 | `server/modpod-match-audit.py` | Diagnose rejected matches; candidates are not confirmed matches |
 | `server/modpod-cover-worker.py` | Generate Rockbox-compatible JPEG artwork sidecars |
 | `server/lidarr-csv-import.py` | Preview or register album references with Lidarr (no search initiated by this script) |

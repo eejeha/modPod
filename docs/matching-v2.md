@@ -120,6 +120,35 @@ and the [ISRC lookup documentation](https://musicbrainz.org/doc/MusicBrainz_API#
   new matches. The ordinary v0.2 report is generated first, independently.
   Neither report is ready for production sync until reviewed.
 
+## Actionable worklists
+
+After the optional bridge phase (including cache-only runs), run:
+
+```powershell
+python server/modpod-worklist.py --report "D:\Music\Data\MatchV2\modpod-v2-mb-comparison.csv"
+```
+
+Set `--expected-playlists` to the number of source playlists if different from 15.
+This reads an existing comparison, does not scan files or contact any service,
+and writes two CSVs next to it:
+
+- `modpod-controlelijst.csv`: prioritize lost and changed matches, mixed results,
+  new matches and local review candidates. It includes old/new/candidate paths
+  and reasons to inspect. Identical accepted paths are omitted unless the group
+  also needs review.
+- `modpod-ontbreekt-uniek.csv`: tracks with no recognizable local candidate,
+  deduplicated across playlists by ISRC plus normalized whole title and artist
+  credit, otherwise by source key. Explicit alternate versions remain separate.
+  If another row for the same source key has a known local candidate, it goes
+  to review instead. This is a conservative worklist, not proof of absence,
+  not a downloader input, and not a production sync report.
+
+Counts of playlist rows and unique groups are deliberately reported separately.
+Group categories use priority, so a group can include different row statuses.
+Review all changes to previously matched paths and newly accepted matches before
+using a new matcher for live sync. Never put these worklists in the playlist
+export directory or commit them to Git.
+
 ## Verification
 
 Run `python -m unittest discover -s tests -v`. The tests cover the original
