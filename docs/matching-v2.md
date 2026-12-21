@@ -149,6 +149,48 @@ Review all changes to previously matched paths and newly accepted matches before
 using a new matcher for live sync. Never put these worklists in the playlist
 export directory or commit them to Git.
 
+## Additive hybrid preview (not deployed)
+
+Preserve every existing accepted production path and playlist name while trying
+only additions from the experimental comparison. This stage uses the **actual**
+production details report, not a reconstruction of v0.1.
+
+```powershell
+python server/modpod-hybrid.py
+```
+
+Defaults to the live `D:\Music\Sync\modpod-voortgang-details.csv`, the experimental
+`D:\Music\Data\MatchV2\modpod-v2-mb-comparison.csv` and the matching scan
+cache in that experimental directory. Use `--live`, `--comparison`,
+`--library` and `--expected-playlists` to adapt.
+
+The script requires the same playlist rows and metadata in both snapshots
+(case and Unicode-normalized). Playlist names are joined by normalized aliases
+(including case, punctuation, and the Liked/Liked Songs alias), with collisions
+rejected and original live names retained. Existing accepted paths must still
+exist. New candidates must be safe library-relative paths with unchanged file
+size and mtime since the experimental scan. Any mismatch of playlist snapshots
+stops staging without replacing the existing preview.
+
+By default, stage only newly accepted identifier-based or explicitly manually
+confirmed matches. To see the potential of the already conservative
+metadata-only matches too, use:
+
+```powershell
+python server/modpod-hybrid.py --include-metadata-matches
+```
+
+Review the latter candidates before adopting them; they are not independently
+verified recordings. The script writes `Hybrid/modpod-hybrid-details.csv` in the
+experimental report directory plus `Hybrid/modpod-hybrid-proposals.csv` (evidence
+and staging decisions). No existing accepted paths are replaced or removed,
+including older paths now considered questionable by v0.2. Preserving a path
+does not retroactively guarantee its recording identity.
+
+Never overwrite the live scheduled report with this preview. A later deployment
+must explicitly publish the approved result and preserve rollback. Preview on
+macOS without `--apply` or `--prune` first.
+
 ## Verification
 
 Run `python -m unittest discover -s tests -v`. The tests cover the original
