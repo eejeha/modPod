@@ -80,7 +80,18 @@ def transfer(src, dst):
 def gib(n):
     return f"{n / 1024**3:.2f} GiB"
 
-def coverage_summary(playlists, totals):
+def coverage_summary(playlists, totals, upgrades=None):
+    if upgrades is not None:
+        def line(name, playable, count, fallback):
+            good = playable - fallback
+            pct = f"{100 * good / count:.1f}%" if count else "n.v.t."
+            play_pct = f"{100 * playable / count:.1f}%" if count else "n.v.t."
+            return (f"{name}: {good}/{count} betrouwbaar ({pct}) | {fallback} UPGRADE | "
+                    f"{count - playable} zonder vervanger | {playable}/{count} speelbaar ({play_pct})")
+        lines = [line(name, len(playlists[name]), totals[name], upgrades[name]) for name in playlists]
+        return "\n".join(["", "MODPOD — PLAYLISTDEKKING", *lines, "",
+                          line("TOTAAL (playlistregels)", sum(map(len, playlists.values())),
+                               sum(totals.values()), sum(upgrades.values()))])
     found = sum(map(len, playlists.values()))
     total = sum(totals.values())
     def line(name, matched, count):
@@ -88,6 +99,19 @@ def coverage_summary(playlists, totals):
         return f"{name}: {matched}/{count} ({percent}) | {count - matched} zonder betrouwbare match"
     lines = [line(name, len(playlists[name]), totals[name]) for name in playlists]
     return "\n".join(["", "MODPOD — PLAYLISTDEKKING", *lines, "", line("TOTAAL (playlistregels)", found, total)])
+
+UPGRADE_FIELDS = ["Playlist", "Volgorde", "Titel", "Artiest", "Album", "Status", "Bibliotheek-pad",
+                  "Gewenste duur (s)", "Vervangende titel", "Vervangende artiest", "Vervangend album",
+                  "Vervangende duur (s)", "Verschil duur (s)", "Aantal kandidaten", "Upgrade-reden"]
+
+
+def upgrade_csv(rows):
+    buffer = io.StringIO(newline="")
+    writer = csv.DictWriter(buffer, fieldnames=UPGRADE_FIELDS, extrasaction="ignore")
+    writer.writeheader()
+    writer.writerows(rows)
+    return buffer.getvalue()
+
 
 def missing_csv(rows):
     buffer = io.StringIO(newline="")
@@ -103,9 +127,12 @@ def main():
     ap.add_argument("--source", type=Path, default=Path("/Volumes/Music"))
     ap.add_argument("--ipod", type=Path, required=True)
     ap.add_argument("--apply", action="store_true")
+    ap.add_argument("--include-upgrades", action="store_true", help="neem expliciet tijdelijke UPGRADE-vervangers mee")
     ap.add_argument("--prune", action="store_true", help="toon/verwijder audio buiten de selectielijst; alleen bij --apply werkelijk verwijderen")
     ap.add_argument("--expected-playlists", type=int, default=15)
     args = ap.parse_args()
+    if args.include_upgrades and args.prune:
+        sys.exit("STOP: gebruik geen --prune bij experimentele UPGRADE-vervangers.")
     src = args.source.expanduser().resolve()
     ipod = args.ipod.expanduser().resolve()
     dst = ipod / "Music"
@@ -130,15 +157,38 @@ def main():
             playlists = collections.defaultdict(list)
             totals = collections.Counter()
             unmatched = []
+            upgrades = collections.Counter()
+            upgrade_rows = []
+            upgrade_paths = set()
+            upgrade_schema = "Upgrade-reden" in (reader.fieldnames or [])
+            positions = set()
             for row in reader:
                 name = row["Playlist"]
-                if not name or row["Status"] not in ("OK", "Geen betrouwbare match"):
+                if not name or row["Status"] not in ("OK", "Geen betrouwbare match", "UPGRADE"):
                     raise ValueError("Ongeldige rapportregel.")
                 playlists[name]  # ook playlists zonder matches meenemen
                 totals[name] += 1
-                if row["Status"] == "OK":
-                    playlists[name].append((int(row["Volgorde"]), safe_rel(row["Bibliotheek-pad"])))
-                else:
+                position = int(row["Volgorde"])
+                if position < 1 or (name, position) in positions:
+                    raise ValueError("Dubbele of ongeldige playlistvolgorde.")
+                positions.add((name, position))
+                status = row["Status"]
+                if status == "UPGRADE":
+                    if not args.include_upgrades:
+                        raise ValueError("Rapport bevat UPGRADE-vervangers; voeg bewust --include-upgrades toe.")
+                    if not upgrade_schema or not all(row.get(field) for field in
+                            ("Titel", "Artiest", "Vervangende titel", "Vervangende artiest", "Upgrade-reden")):
+                        raise ValueError("Onvolledige UPGRADE-informatie.")
+                    rel = safe_rel(row["Bibliotheek-pad"])
+                    playlists[name].append((position, rel))
+                    upgrades[name] += 1
+                    upgrade_rows.append(row)
+                    upgrade_paths.add(rel)
+                elif status == "OK":
+                    playlists[name].append((position, safe_rel(row["Bibliotheek-pad"])))
+                elif row["Bibliotheek-pad"]:
+                    raise ValueError("Niet-gematchte regel bevat een audiopad.")
+                if status != "OK":
                     unmatched.append(row)
         if len(playlists) != args.expected_playlists:
             raise ValueError(f"{len(playlists)} playlists i.p.v. {args.expected_playlists}; maak eerst een volledig serverrapport.")
@@ -190,7 +240,11 @@ def main():
     extras.sort()
     to_copy = sum(n for _, n in pending)
     free = shutil.disk_usage(ipod).free
-    print(f"{len(playlists)} playlists | {sum(map(len, playlists.values()))}/{sum(totals.values())} gekoppelde playlistregels")
+    playable = sum(map(len, playlists.values()))
+    if upgrade_schema or args.include_upgrades:
+        print(f"{len(playlists)} playlists | {playable - sum(upgrades.values())}/{sum(totals.values())} betrouwbare playlistregels | {sum(upgrades.values())} UPGRADE | {playable} speelbaar")
+    else:
+        print(f"{len(playlists)} playlists | {playable}/{sum(totals.values())} gekoppelde playlistregels")
     print(f"{len(selected)} unieke geselecteerde audiobestanden; {len(requested)-len(selected)} cover/lyrics-bestanden.")
     print(f"Te kopieren/actualiseren: {len(pending)} bestanden ({gib(to_copy)}). Vrij: {gib(free)}.")
     print(f"Audio buiten de playlists op de iPod: {len(extras)} bestanden ({gib(sum(n for _,n in extras))}).")
@@ -199,7 +253,7 @@ def main():
     atomic_write(preview, "\n".join(str(p) for p,n in extras) + "\n")
     print(f"Overzicht overtollige audio: {preview}")
     if not args.apply:
-        print(coverage_summary(playlists, totals))
+        print(coverage_summary(playlists, totals, upgrades if upgrade_schema or args.include_upgrades else None))
         print("PROEFRUN: geen bestanden op iPod of server gewijzigd.")
         if args.prune:
             print("Met --apply --prune worden deze overtollige audiobestanden na succesvolle sync verwijderd.")
@@ -221,6 +275,13 @@ def main():
         target = within(ipod, Path("Playlists") / f"Spotify - {safe}.m3u8")
         lines = ["#EXTM3U"] + ["/Music/" + p.as_posix() for _, p in sorted(rows)]
         atomic_write(target, "\n".join(lines)+"\n")
+    # Generated auxiliary playlist (deduplicated by fallback audio path).
+    # Clear it when a later successful exact-only report has no replacements.
+    upgrade_target = within(ipod, Path("Playlists") / "modPod - Upgrade if available.m3u8")
+    if upgrade_schema or args.include_upgrades or upgrade_target.exists():
+        lines = ["#EXTM3U"] + ["/Music/" + p.as_posix() for p in sorted(upgrade_paths)]
+        atomic_write(upgrade_target, "\n".join(lines) + "\n")
+        print(f"Upgrade if available: {len(upgrade_rows)} playlistregels, {len(upgrade_paths)} unieke audiopaden.")
     if args.prune:
         for rel, _ in extras:
             p = within(dst, rel)
@@ -230,7 +291,7 @@ def main():
         print("Niet-audiobestanden en handmatige playlists blijven staan; oude handmatige verwijzingen kunnen daardoor ontbreken.")
     else:
         print("Bestaande overige audio is niet verwijderd.")
-    print(coverage_summary(playlists, totals))
+    print(coverage_summary(playlists, totals, upgrades if upgrade_schema or args.include_upgrades else None))
     print(f"Unieke audiobestanden op iPod voor deze playlists: {len(selected)}")
     copied_audio = sum(rel in selected for rel, _ in pending)
     print(f"Gekopieerd/geactualiseerd: {copied_audio} audio, {len(pending) - copied_audio} cover/lyrics-bestanden.")
@@ -243,6 +304,16 @@ def main():
             print(f"Overzicht zonder betrouwbare match: {missing_report}")
         except OSError as exc:
             print(f"LET OP: ontbrekende-tracksrapport niet geschreven: {exc}")
+    upgrade_report = report.parent / "modpod-upgrade-if-available.csv"
+    if upgrade_schema or args.include_upgrades or upgrade_report.exists():
+        if upgrade_report.resolve() == report.resolve():
+            print("LET OP: geen upgrade-CSV geschreven; naam valt samen met bronrapport.")
+        else:
+            try:
+                atomic_write(upgrade_report, upgrade_csv(upgrade_rows))
+                print(f"Upgrade-overzicht gewenste versus tijdelijke opname: {upgrade_report}")
+            except OSError as exc:
+                print(f"LET OP: upgrade-overzicht niet geschreven: {exc}")
     print(f"KLAAR. {len(playlists)} Spotify-playlists bijgewerkt. Bron ongewijzigd.")
 
 if __name__ == "__main__":
