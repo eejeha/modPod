@@ -1,0 +1,13 @@
+# Merge with your existing Beets configuration; keep private paths locally.
+import:
+    copy: yes
+    move: no
+    write: yes
+    timid: no
+    quiet: yes
+    quiet_fallback: skip
+    resume: no
+    duplicate_action: skip
+
+match:
+    strong_rec_thresh: 0.04

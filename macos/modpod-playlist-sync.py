@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Synchroniseer uitsluitend de in het serverrapport gevonden playlisttracks.
+Standaard een proefrun; --apply kopieert en maakt Rockbox-playlists.
+--apply --prune verwijdert daarna uitsluitend overtollige audiobestanden op de iPod.
+Geen wijzigingen aan de serverbibliotheek.
+"""
+import argparse
+import collections
+import csv
+import os
+import re
+import shutil
+import sys
+import tempfile
+import unicodedata
+from pathlib import Path, PurePosixPath
+
+BASE = Path.home() / "Documents" / "Configs" / "modPod"
+AUDIO = {".flac", ".mp3", ".opus", ".ogg", ".oga", ".m4a", ".aac", ".wav",
+         ".aiff", ".aif", ".ape", ".wv", ".alac", ".wma", ".mpc"}
+SIDECARS = {".jpg", ".jpeg", ".png", ".lrc"}
+FOLDER_ART = {"cover.jpg", "cover.jpeg", "cover.png", "folder.jpg", "folder.jpeg", "folder.png",
+              "album.jpg", "album.jpeg", "album.png", "front.jpg", "front.png"}
+
+def key(path):
+    return unicodedata.normalize("NFC", str(path)).casefold()
+
+def safe_rel(raw):
+    s = raw.replace("\\", "/")
+    p = PurePosixPath(s)
+    if not s or p.is_absolute() or ":" in s or any(x in (".", "..") for x in s.split("/")) or "\n" in s or "\r" in s:
+        raise ValueError(f"Ongeldig relatief pad: {raw!r}")
+    if p.suffix.lower() not in AUDIO:
+        raise ValueError(f"Geen ondersteund audiobestand: {raw!r}")
+    return Path(*p.parts)
+
+def within(root, rel):
+    p = root / rel
+    if not p.resolve().is_relative_to(root):
+        raise ValueError(f"Pad buiten toegestane map: {rel}")
+    return p
+
+def atomic_write(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".modpod-", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(content)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+def unchanged(src, dst):
+    if not dst.is_file():
+        return False
+    a, b = src.stat(), dst.stat()
+    # FAT modification timestamps can have two-second resolution.
+    return a.st_size == b.st_size and abs(a.st_mtime - b.st_mtime) <= 2.1
+
+def transfer(src, dst):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    before = src.stat()
+    fd, tmp = tempfile.mkstemp(prefix=".modpod-", suffix=".part", dir=dst.parent)
+    os.close(fd)
+    try:
+        shutil.copyfile(src, tmp)
+        after = src.stat()
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise OSError(f"Bron veranderd tijdens kopieren: {src}")
+        if os.stat(tmp).st_size != before.st_size:
+            raise OSError(f"Onvolledig bestand: {dst}")
+        os.utime(tmp, (before.st_atime, before.st_mtime))
+        os.replace(tmp, dst)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+def gib(n):
+    return f"{n / 1024**3:.2f} GiB"
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--report", type=Path, default=BASE / "modpod-voortgang-details.csv")
+    ap.add_argument("--source", type=Path, default=Path("/Volumes/Music"))
+    ap.add_argument("--ipod", type=Path, required=True)
+    ap.add_argument("--apply", action="store_true")
+    ap.add_argument("--prune", action="store_true", help="toon/verwijder audio buiten de selectielijst; alleen bij --apply werkelijk verwijderen")
+    ap.add_argument("--expected-playlists", type=int, default=15)
+    args = ap.parse_args()
+    src = args.source.expanduser().resolve()
+    ipod = args.ipod.expanduser().resolve()
+    dst = ipod / "Music"
+    report = args.report.expanduser()
+    if not src.is_dir() or not (ipod / ".rockbox").is_dir():
+        sys.exit("STOP: SMB-share of Rockbox-iPod ontbreekt.")
+    if sys.platform == "darwin" and not (os.path.ismount(src) and os.path.ismount(ipod)):
+        sys.exit("STOP: bron en iPod moeten afzonderlijke, gekoppelde volumes zijn.")
+    if src == ipod or ipod.is_relative_to(src) or src.is_relative_to(ipod):
+        sys.exit("STOP: bron en bestemming overlappen.")
+    if not dst.is_dir() or dst.is_symlink() or not dst.resolve().is_relative_to(ipod):
+        sys.exit("STOP: bestaande Music-map op iPod ontbreekt of is ongeldig.")
+    dst = dst.resolve()
+    if report.resolve().is_relative_to(src) or report.resolve().is_relative_to(ipod):
+        sys.exit("STOP: kopieer het serverrapport eerst naar een lokale map op de Mac.")
+    try:
+        with report.open(encoding="utf-8-sig", newline="") as f:
+            reader = csv.DictReader(f)
+            required = {"Playlist", "Volgorde", "Status", "Bibliotheek-pad"}
+            if not required.issubset(reader.fieldnames or []):
+                raise ValueError("Verkeerd CSV-rapport; gebruik modpod-voortgang-details.csv.")
+            playlists = collections.defaultdict(list)
+            for row in reader:
+                name = row["Playlist"]
+                if not name or row["Status"] not in ("OK", "Geen betrouwbare match"):
+                    raise ValueError("Ongeldige rapportregel.")
+                playlists[name]  # ook lege playlists meenemen
+                if row["Status"] == "OK":
+                    playlists[name].append((int(row["Volgorde"]), safe_rel(row["Bibliotheek-pad"])))
+        if len(playlists) != args.expected_playlists:
+            raise ValueError(f"{len(playlists)} playlists i.p.v. {args.expected_playlists}; maak eerst een volledig serverrapport.")
+        selected = {p for rows in playlists.values() for _, p in rows}
+        if not selected:
+            raise ValueError("Geen matches; niets gewijzigd.")
+        missing = [r for r in sorted(selected) if not within(src, r).is_file()]
+        if missing:
+            print("\n".join(str(p) for p in missing[:10]))
+            raise ValueError(f"{len(missing)} bronbestanden ontbreken. Draai eerst een nieuw serverrapport.")
+        # Verify output filenames before changing files.
+        playlist_names = {}
+        for name in playlists:
+            safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", name).strip(" .")
+            if not safe:
+                raise ValueError(f"Ongeldige playlistnaam: {name!r}")
+            target = f"Spotify - {safe}.m3u8"
+            if key(target) in playlist_names.values():
+                raise ValueError(f"Dubbele playlistbestandsnaam: {target}")
+            playlist_names[name] = key(target)
+    except (OSError, ValueError, TypeError, csv.Error) as exc:
+        sys.exit(f"STOP: {exc}")
+
+    # Track artwork/lyrics and conventional album covers, not other tracks.
+    parents = collections.defaultdict(set)
+    for p in selected:
+        parents[p.parent].add(key(p.stem))
+    requested = set(selected)
+    for parent, stems in parents.items():
+        for item in within(src, parent).iterdir():
+            if item.is_file() and item.suffix.lower() in SIDECARS:
+                if key(item.stem) in stems or item.name.casefold() in FOLDER_ART:
+                    requested.add(parent / item.name)
+    files = sorted(requested)
+    pending = []
+    for rel in files:
+        a, b = within(src, rel), within(dst, rel)
+        if not unchanged(a, b):
+            pending.append((rel, a.stat().st_size))
+    selected_keys = {key(p.as_posix()) for p in selected}
+    extras = []
+    for p in dst.rglob("*"):
+        if p.is_file() and not p.is_symlink() and p.suffix.lower() in AUDIO:
+            rel = p.relative_to(dst)
+            if key(rel.as_posix()) not in selected_keys:
+                if not p.resolve().is_relative_to(dst):
+                    sys.exit("STOP: onverwacht pad buiten Music.")
+                extras.append((rel, p.stat().st_size))
+    extras.sort()
+    to_copy = sum(n for _, n in pending)
+    free = shutil.disk_usage(ipod).free
+    print(f"{len(playlists)} playlists | {sum(map(len, playlists.values()))} playlistregels")
+    print(f"{len(selected)} unieke geselecteerde audiobestanden; {len(requested)-len(selected)} cover/lyrics-bestanden.")
+    print(f"Te kopieren/actualiseren: {len(pending)} bestanden ({gib(to_copy)}). Vrij: {gib(free)}.")
+    print(f"Audio buiten de playlists op de iPod: {len(extras)} bestanden ({gib(sum(n for _,n in extras))}).")
+    # Keep the prune list on the Mac, never on a shared server or iPod.
+    preview = report.parent / "modpod-extra-audio.txt"
+    atomic_write(preview, "\n".join(str(p) for p,n in extras) + "\n")
+    print(f"Overzicht overtollige audio: {preview}")
+    if not args.apply:
+        print("PROEFRUN: geen bestanden op iPod of server gewijzigd.")
+        if args.prune:
+            print("Met --apply --prune worden deze overtollige audiobestanden na succesvolle sync verwijderd.")
+        return
+    if to_copy + 8*1024**2 > free:
+        sys.exit("STOP: mogelijk onvoldoende vrije ruimte voor veilige sync. Eerst proefrun/ruimte controleren.")
+
+    for i, (rel, _) in enumerate(pending, 1):
+        transfer(within(src, rel), within(dst, rel))
+        if i % 25 == 0 or i == len(pending):
+            print(f"Kopieren: {i}/{len(pending)}", flush=True)
+    for rel in selected:
+        if not unchanged(within(src, rel), within(dst, rel)):
+            sys.exit(f"STOP: verificatie mislukt voor {rel}; geen extra audio verwijderd.")
+    # Write playlists directly, in original Spotify order. Repeated tracks in a
+    # playlist stay repeated in that playlist; their file exists only once.
+    for name, rows in playlists.items():
+        safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", name).strip(" .")
+        target = within(ipod, Path("Playlists") / f"Spotify - {safe}.m3u8")
+        lines = ["#EXTM3U"] + ["/Music/" + p.as_posix() for _, p in sorted(rows)]
+        atomic_write(target, "\n".join(lines)+"\n")
+    if args.prune:
+        for rel, _ in extras:
+            p = within(dst, rel)
+            if p.is_file() and not p.is_symlink() and key(rel.as_posix()) not in selected_keys:
+                p.unlink()
+        print(f"{len(extras)} overtollige audiobestanden op iPod verwijderd.")
+        print("Niet-audiobestanden en handmatige playlists blijven staan; oude handmatige verwijzingen kunnen daardoor ontbreken.")
+    else:
+        print("Bestaande overige audio is niet verwijderd.")
+    print(f"KLAAR. {len(playlists)} Spotify-playlists bijgewerkt. Bron ongewijzigd.")
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError) as exc:
+        sys.exit(f"STOP: {exc}")
