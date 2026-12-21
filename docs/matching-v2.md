@@ -106,6 +106,11 @@ and the [ISRC lookup documentation](https://musicbrainz.org/doc/MusicBrainz_API#
 - Only a uniquely returned recording ID that also exists in the local library
   can authorize a recovery, subject to the same metadata/version checks.
   Multiple results, absent IDs and metadata conflicts remain unresolved.
+  A unique remote ID that exactly matches the local recording ID, with matching
+  normalized title and full artist credits and no explicit version conflict,
+  permits a duration difference of up to eight seconds (ordinary direct-ID
+  matches remain at five seconds). This accommodates differing lead-in/out
+  lengths and does not prove waveform identity.
 - `modpod-mb-isrc-cache.json` stores results only, including not-found and ambiguous
   results. Unique responses expire after 180 days; other results after 14 days.
   A subsequent run resumes using valid cached results. `--mb-limit 0` runs the

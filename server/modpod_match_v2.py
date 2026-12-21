@@ -227,6 +227,13 @@ def assess(wanted, local, *, baseline=False, resolved=()):
         return e(1 if ident or same_title and (same_artist or credit_overlap) else 0,
                  "Speelduur sterk afwijkend")
     if ident:
+        # A unique remote ISRC lookup corroborates the local recording tag.
+        # Only relax timing with matching title and full artist credits AND
+        # after all explicit version/identifier conflict checks above.
+        if (len(resolved) == 1 and tuple(resolved) == b.mbid and same_title
+                and (same_artist or same_credits) and seconds is not None
+                and 5 < seconds <= 8):
+            return e(4, "ISRC -> MusicBrainz bevestigd; speelduur binnen 8 s")
         # Metadata must still corroborate the ID; don't trust a broken tag.
         if same_title and (same_artist or same_credits or credit_overlap or same_album) and (
             seconds is not None and seconds <= 5 or seconds is None and same_album and same_artist):

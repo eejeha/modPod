@@ -106,6 +106,28 @@ class ResolverTests(unittest.TestCase):
         remix = Track("Example Song (Remix)", "Example Artist", "Example Album", 120, (ISRC2,), (MB1,))
         self.assertEqual(Index({good: remix}).choose(wanted, resolved=(MB1,)).status, "Review")
 
+    def test_bridge_relaxes_duration_only_with_unique_id_and_full_credits(self):
+        file = Path("example.flac")
+        wanted = Track("Example Song", "Example Artist", "Example Album", 120, (ISRC1,))
+        for local_isrc in (ISRC1, ISRC2):
+            for delta in (5.13, 5.34, 5.6, 8.0):
+                with self.subTest(local_isrc=local_isrc, delta=delta):
+                    local = Track("Example Song", "Example Artist", "Example Album", 120 + delta, (local_isrc,), (MB1,))
+                    idx = Index({file: local})
+                    self.assertEqual(idx.choose(wanted).status, "Review")
+                    result = idx.choose(wanted, resolved=(MB1,))
+                    self.assertEqual(result.status, "OK")
+                    self.assertIn("8 s", result.reason)
+        for local in (
+            Track("Example Song", "Example Artist", "Example Album", 128.1, (ISRC1,), (MB1,)),
+            Track("Example Song (Remix)", "Example Artist", "Example Album", 125.6, (ISRC1,), (MB1,)),
+            Track("Example Song", "Another Artist", "Example Album", 125.6, (ISRC1,), (MB1,)),
+            Track("Example Song", "Example Artist", "Example Album", 125.6, (ISRC1,), (MB2,)),
+            Track("Example Song", "Example Artist", "Example Album", 125.6, (ISRC1,), (MB1, MB2)),
+        ):
+            with self.subTest(local=local):
+                self.assertNotEqual(Index({file: local}).choose(wanted, resolved=(MB1,)).status, "OK")
+
     def test_bridge_phase_prioritizes_lost_and_preserves_accepted(self):
         root = Path("/library")
         file = root / "good.flac"

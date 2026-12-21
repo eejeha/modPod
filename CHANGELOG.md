@@ -6,6 +6,7 @@
 - Compare stable v0.1 against conservative recording-aware matching, with separate review and missing states.
 - Add optional local Mutagen/RapidFuzz support, explicit manual overrides and detailed change reports.
 - Add opt-in, rate-limited ISRC-to-MusicBrainz bridge with a persistent cache, unique-ID and local version checks, and separate comparison reports. Prioritize lost ID conflicts; preserve already accepted v0.2 matches.
+- Permit up to eight seconds difference only for uniquely MusicBrainz-confirmed recordings with full title/credit agreement and no version conflict; retain the ordinary five-second ID threshold.
 - Add regression/integration tests including mocked network behavior. Nothing is deployed or published to production sync.
 
 ## v0.1 baseline — 2026-12-21
