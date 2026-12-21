@@ -208,7 +208,8 @@ def assess(wanted, local, *, baseline=False, resolved=()):
     direct_mbid = bool(set(a.mbid) & set(b.mbid))
     bridge = bool(set(resolved) & set(b.mbid))
     ident = direct_spotify or direct_isrc or direct_mbid or bridge
-    conflicting_mbid = bool(a.mbid and b.mbid and not direct_mbid)
+    conflicting_mbid = bool(a.mbid and b.mbid and not direct_mbid) or bool(
+        resolved and b.mbid and not bridge)
     conflicting_isrc = bool(a.isrc and b.isrc and not direct_isrc)
     conflicting_spotify = bool(a.spotify and b.spotify and not direct_spotify)
     reason_id = ("Spotify-ID" if direct_spotify else "ISRC" if direct_isrc else

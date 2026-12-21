@@ -117,6 +117,24 @@ class MatchingTests(unittest.TestCase):
             failure = subprocess.run(cmd[:-1]+["2"], capture_output=True)
             self.assertNotEqual(failure.returncode, 0)
             self.assertEqual((report/"modpod-v2-comparison.csv").read_bytes(), saved)
+            # Different ISRC, same cached (locally tagged) recording: recover without a network call.
+            import time
+            with (csvdir / "Synthetic.csv").open("w", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(["Track Name", "Artist Name(s)", "Album Name", "Duration (ms)", "ISRC"])
+                w.writerow(["Night Walk", "Example Artist", "Example Album", "1000", ISRC1])
+                w.writerow(["Night Walk", "Example Artist", "Example Album", "1000", ISRC2])
+            (report/"modpod-mb-isrc-cache.json").write_text(json.dumps({
+                "schema": 1, "entries": {ISRC2: {"checked": time.time(), "ids": [MB1]}}
+            }))
+            output = subprocess.run(cmd+["--mb-resolve", "--mb-limit", "0"], check=True, capture_output=True, text=True)
+            self.assertIn("Offline -> MB: 1 -> 2/2", output.stdout)
+            self.assertEqual(audio.read_bytes(), data)
+            with (report/"modpod-v2-mb-comparison.csv").open(encoding="utf-8-sig", newline="") as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual(rows[1]["MB-lookup"], "matched")
+            self.assertEqual(rows[1]["v0.2-status"], "Review")
+            self.assertEqual(rows[1]["MB-status"], "OK")
 
 if __name__ == "__main__":
     unittest.main()

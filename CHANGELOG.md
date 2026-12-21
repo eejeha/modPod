@@ -5,7 +5,8 @@
 - Add local recording-identifier inventory and isolated versioned metadata cache.
 - Compare stable v0.1 against conservative recording-aware matching, with separate review and missing states.
 - Add optional local Mutagen/RapidFuzz support, explicit manual overrides and detailed change reports.
-- Add regression/integration tests. No online identifier resolution yet; nothing is deployed or published to production sync.
+- Add opt-in, rate-limited ISRC-to-MusicBrainz bridge with a persistent cache, unique-ID and local version checks, and separate comparison reports. Prioritize lost ID conflicts; preserve already accepted v0.2 matches.
+- Add regression/integration tests including mocked network behavior. Nothing is deployed or published to production sync.
 
 ## v0.1 baseline — 2026-12-21
 

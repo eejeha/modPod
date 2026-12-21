@@ -9,7 +9,7 @@
 ## v0.2 — matching engine
 1. Measure local ISRC, MusicBrainz recording ID, and other identifier coverage.
 2. Extend the metadata cache with a schema version and identifiers; keep the existing sync report contract.
-3. Prefer strong recording identifiers, cross-check duration and relevant version markers. Local IDs first. Defer optional cached, rate-limited MusicBrainz resolution to a follow-up after the identifier inventory.
+3. Prefer strong recording identifiers, cross-check duration and relevant version markers. Local IDs first, followed by opt-in cached, rate-limited MusicBrainz resolution after the identifier inventory; retain the offline run independently.
 4. Improve Unicode normalization, collaboration credits, featured artists, and equivalent title formats. Fuzzy matching is a candidate generator, not sufficient proof by itself.
 5. Protect remix, radio edit, extended, dub, live, acoustic, instrumental and other materially different versions. Treat mastering differences separately.
 6. Keep high-confidence, review-needed, and missing results distinct. Support a local, untracked override mapping.

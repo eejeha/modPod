@@ -40,8 +40,9 @@ Mutagen) invalidates the cache.
   Lossless preference and duration serve as tie-breakers for plausible copies,
   not proof of acoustic identity.
 - Fuzzy title comparison suggests review candidates only. No global fuzzy
-  matching or network requests by default. Remote ISRC-to-MusicBrainz lookup
-  and fingerprinting are deliberately deferred to a separate tested phase.
+  matching or network requests by default. An optional ISRC-to-MusicBrainz
+  phase can recover unresolved rows from a unique recording ID; fingerprinting
+  remains deferred.
 
 ## Reports
 
@@ -61,7 +62,7 @@ metadata. The report counts playlist rows, not unique recordings.
 Do **not** substitute the experimental details file in the existing scheduled
 sync job or use it to prune a player before reviewing results. Keep the report
 directory separate from the music and playlist inputs, and do not commit
-reports, caches or local overrides. No online identifier lookups are performed.
+reports, caches or local overrides. No online identifier lookups are performed unless expressly enabled.
 
 ### Local overrides
 
@@ -80,11 +81,45 @@ decision, not an additional automatic rule; it bypasses normal matching
 checks for that key. Missing files go to review. Paths outside the library are
 rejected. Only use if you have verified the recording.
 
+## Optional MusicBrainz pilot
+
+After evaluating the offline run, perform a small batch by explicitly opting in:
+
+```powershell
+$contact = Read-Host "MusicBrainz contact (email or public HTTPS URL)"
+python server/modpod-voortgang-v2.py --mb-resolve --mb-limit 50 --mb-contact "$contact"
+```
+
+Only ISRC codes and the supplied application contact (in the user-agent) are
+sent to the official MusicBrainz API. No paths, playlist names, account keys,
+track text or files are transmitted. The contact is not saved by modPod.
+See [API identification and limits](https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting)
+and the [ISRC lookup documentation](https://musicbrainz.org/doc/MusicBrainz_API#isrc).
+
+- Priority: lost ID-conflict rows, other lost rows, review candidates, then missing.
+  Multiple playlist appearances share a lookup. Existing offline matches are
+  kept; explicit missing manual overrides are not bypassed.
+- One request every two seconds at most. Do not start simultaneous resolver
+  runs or overlap with a bulk Beets/MusicBrainz import. The default budget is
+  50 new requests (limit 0–500). Stops immediately on rate limits or other
+  non-404 errors; no automatic retries.
+- Only a uniquely returned recording ID that also exists in the local library
+  can authorize a recovery, subject to the same metadata/version checks.
+  Multiple results, absent IDs and metadata conflicts remain unresolved.
+- `modpod-mb-isrc-cache.json` stores results only, including not-found and ambiguous
+  results. Unique responses expire after 180 days; other results after 14 days.
+  A subsequent run resumes using valid cached results. `--mb-limit 0` runs the
+  optional phase offline against that cache, with no contact required.
+- Separate `modpod-v2-mb-summary.csv`, `modpod-v2-mb-comparison.csv` and
+  `modpod-v2-mb-details.csv` distinguish recovery of v0.1 matches from genuinely
+  new matches. The ordinary v0.2 report is generated first, independently.
+  Neither report is ready for production sync until reviewed.
+
 ## Verification
 
 Run `python -m unittest discover -s tests -v`. The tests cover the original
 regression suite, conflicting identifiers, version protection, collaboration
 credits, title normalization, ambiguous candidates, overrides and a read-only
-FFmpeg integration test (skipped if the binaries are absent). The real library
+FFmpeg integration test (skipped if the binaries are absent), cached ID recovery, lookup prioritization, and mocked API responses, rate limits and error stops. The real library
 still needs to be evaluated; synthetic tests cannot measure matching accuracy
 on arbitrary recordings.

@@ -18,6 +18,7 @@ import sys
 import unicodedata
 
 from modpod_match_v2 import Index, Track, identifiers
+from modpod_mb_resolver import Resolver, resolve_pending
 
 spec = importlib.util.spec_from_file_location("modpod_baseline", Path(__file__).with_name("modpod-voortgang.py"))
 legacy = importlib.util.module_from_spec(spec)
@@ -284,6 +285,9 @@ def run(argv=None):
     ap.add_argument("--inventory-only", action="store_true")
     ap.add_argument("--refresh", action="store_true")
     ap.add_argument("--overrides", type=Path)
+    ap.add_argument("--mb-resolve", action="store_true", help="optionele ISRC-lookup; aparte rapporten")
+    ap.add_argument("--mb-limit", type=int, default=50, help="maximaal nieuwe aanvragen (0 = alleen cache)")
+    ap.add_argument("--mb-contact", help="contact-e-mailadres of openbare HTTPS-URL voor MusicBrainz")
     args = ap.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
@@ -303,6 +307,7 @@ def run(argv=None):
             raise ValueError("ffprobe ontbreekt; gebruik --ffprobe")
         overrides = load_overrides(args.overrides, root)
         report.mkdir(parents=True, exist_ok=True)
+        resolver = Resolver(report / "modpod-mb-isrc-cache.json", args.mb_limit, args.mb_contact) if args.mb_resolve else None
         library = scan(root, report, ffprobe, args.workers, args.refresh)
         counts = inventory(library.values())
         csv_counts = inventory(t for tracks in playlists.values() for t in tracks)
@@ -327,6 +332,28 @@ def run(argv=None):
                   ["Playlist", "Volgorde", "Titel", "Artiest", "Album", "Status", "Bibliotheek-pad"], details)
         print(f"\nTotaal: {totals[1]}/{totals[0]} -> {totals[2]}/{totals[0]} ({summary[-1][-1]}%)")
         print(" | ".join(f"{key}: {changes[key]}" for key in ("retained", "gained", "changed", "lost", "unmatched")))
+        if resolver:
+            mb_rows, mb_details, mb_summary, lookup_counts = resolve_pending(playlists, rows, Index(library), root, resolver)
+            mb_columns = ["Playlist", "Volgorde", "Titel", "Artiest", "Album", "v0.1-pad", "v0.2-status",
+                          "v0.2-pad", "Kandidaat", "Alternatieven", "Reden", "Override-key", "Wijziging",
+                          "ISRC", "MB-lookup", "MB-recording-ID", "MB-pad", "MB-status", "MB-reden", "MB-wijziging"]
+            write_csv(report, "modpod-v2-mb-comparison.csv", mb_columns, mb_rows)
+            write_csv(report, "modpod-v2-mb-details.csv",
+                      ["Playlist", "Volgorde", "Titel", "Artiest", "Album", "Status", "Bibliotheek-pad"], mb_details)
+            keys = ["total", "v1", "offline", "bridge", "Review", "Missing", "recovered", "new"]
+            total = Counter()
+            for counts in mb_summary.values():
+                total.update(counts)
+            mb_summary_rows = list(mb_summary.items()) + [("TOTAAL (playlistregels)", total)]
+            write_csv(report, "modpod-v2-mb-summary.csv",
+                      ["Playlist", "Totaal", "v0.1", "v0.2 offline", "v0.2 + MB", "Review", "Missing", "Hersteld", "Nieuw"],
+                      [[name, *(counts[k] for k in keys)] for name, counts in mb_summary_rows])
+            print(f"\nMusicBrainz: {resolver.requests} nieuwe aanvragen; " +
+                  " | ".join(f"{key}: {value}" for key, value in sorted(lookup_counts.items())))
+            print(f"Offline -> MB: {total['offline']} -> {total['bridge']}/{total['total']} "
+                  f"({100*total['bridge']/total['total']:.2f}%) | hersteld: {total['recovered']} | nieuw: {total['new']}")
+            if resolver.blocked:
+                print(f"Online lookups gestopt: {resolver.blocked}. Bestaande cache blijft bruikbaar; probeer later.")
         print(f"Rapporten: {report}\nEXPERIMENTEEL: geen live rapporten, muziektags of iPod gewijzigd.")
     except (ValueError, OSError, csv.Error, UnicodeError) as exc:
         sys.exit(f"STOP: {exc}")
