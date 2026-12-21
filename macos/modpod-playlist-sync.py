@@ -7,6 +7,7 @@ Geen wijzigingen aan de serverbibliotheek.
 import argparse
 import collections
 import csv
+import io
 import os
 import re
 import shutil
@@ -79,6 +80,23 @@ def transfer(src, dst):
 def gib(n):
     return f"{n / 1024**3:.2f} GiB"
 
+def coverage_summary(playlists, totals):
+    found = sum(map(len, playlists.values()))
+    total = sum(totals.values())
+    def line(name, matched, count):
+        percent = f"{100 * matched / count:.1f}%" if count else "n.v.t."
+        return f"{name}: {matched}/{count} ({percent}) | {count - matched} zonder betrouwbare match"
+    lines = [line(name, len(playlists[name]), totals[name]) for name in playlists]
+    return "\n".join(["", "MODPOD — PLAYLISTDEKKING", *lines, "", line("TOTAAL (playlistregels)", found, total)])
+
+def missing_csv(rows):
+    buffer = io.StringIO(newline="")
+    fields = ["Playlist", "Volgorde", "Titel", "Artiest", "Album", "Status"]
+    writer = csv.DictWriter(buffer, fieldnames=fields, extrasaction="ignore")
+    writer.writeheader()
+    writer.writerows(rows)
+    return buffer.getvalue()
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--report", type=Path, default=BASE / "modpod-voortgang-details.csv")
@@ -110,13 +128,18 @@ def main():
             if not required.issubset(reader.fieldnames or []):
                 raise ValueError("Verkeerd CSV-rapport; gebruik modpod-voortgang-details.csv.")
             playlists = collections.defaultdict(list)
+            totals = collections.Counter()
+            unmatched = []
             for row in reader:
                 name = row["Playlist"]
                 if not name or row["Status"] not in ("OK", "Geen betrouwbare match"):
                     raise ValueError("Ongeldige rapportregel.")
-                playlists[name]  # ook lege playlists meenemen
+                playlists[name]  # ook playlists zonder matches meenemen
+                totals[name] += 1
                 if row["Status"] == "OK":
                     playlists[name].append((int(row["Volgorde"]), safe_rel(row["Bibliotheek-pad"])))
+                else:
+                    unmatched.append(row)
         if len(playlists) != args.expected_playlists:
             raise ValueError(f"{len(playlists)} playlists i.p.v. {args.expected_playlists}; maak eerst een volledig serverrapport.")
         selected = {p for rows in playlists.values() for _, p in rows}
@@ -167,7 +190,7 @@ def main():
     extras.sort()
     to_copy = sum(n for _, n in pending)
     free = shutil.disk_usage(ipod).free
-    print(f"{len(playlists)} playlists | {sum(map(len, playlists.values()))} playlistregels")
+    print(f"{len(playlists)} playlists | {sum(map(len, playlists.values()))}/{sum(totals.values())} gekoppelde playlistregels")
     print(f"{len(selected)} unieke geselecteerde audiobestanden; {len(requested)-len(selected)} cover/lyrics-bestanden.")
     print(f"Te kopieren/actualiseren: {len(pending)} bestanden ({gib(to_copy)}). Vrij: {gib(free)}.")
     print(f"Audio buiten de playlists op de iPod: {len(extras)} bestanden ({gib(sum(n for _,n in extras))}).")
@@ -176,6 +199,7 @@ def main():
     atomic_write(preview, "\n".join(str(p) for p,n in extras) + "\n")
     print(f"Overzicht overtollige audio: {preview}")
     if not args.apply:
+        print(coverage_summary(playlists, totals))
         print("PROEFRUN: geen bestanden op iPod of server gewijzigd.")
         if args.prune:
             print("Met --apply --prune worden deze overtollige audiobestanden na succesvolle sync verwijderd.")
@@ -206,6 +230,19 @@ def main():
         print("Niet-audiobestanden en handmatige playlists blijven staan; oude handmatige verwijzingen kunnen daardoor ontbreken.")
     else:
         print("Bestaande overige audio is niet verwijderd.")
+    print(coverage_summary(playlists, totals))
+    print(f"Unieke audiobestanden op iPod voor deze playlists: {len(selected)}")
+    copied_audio = sum(rel in selected for rel, _ in pending)
+    print(f"Gekopieerd/geactualiseerd: {copied_audio} audio, {len(pending) - copied_audio} cover/lyrics-bestanden.")
+    missing_report = report.parent / "modpod-ontbrekende-tracks.csv"
+    if missing_report.resolve() == report.resolve():
+        print("LET OP: geen ontbrekende-tracksrapport geschreven; bestandsnaam valt samen met bronrapport.")
+    else:
+        try:
+            atomic_write(missing_report, missing_csv(unmatched))
+            print(f"Overzicht zonder betrouwbare match: {missing_report}")
+        except OSError as exc:
+            print(f"LET OP: ontbrekende-tracksrapport niet geschreven: {exc}")
     print(f"KLAAR. {len(playlists)} Spotify-playlists bijgewerkt. Bron ongewijzigd.")
 
 if __name__ == "__main__":
