@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2 experimental — not deployed
+
+- Add local recording-identifier inventory and isolated versioned metadata cache.
+- Compare stable v0.1 against conservative recording-aware matching, with separate review and missing states.
+- Add optional local Mutagen/RapidFuzz support, explicit manual overrides and detailed change reports.
+- Add regression/integration tests. No online identifier resolution yet; nothing is deployed or published to production sync.
+
 ## v0.1 baseline — 2026-12-21
 
 - Import available saved versions of five Python tools into the repository.

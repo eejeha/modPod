@@ -4,20 +4,22 @@ Self-hosted music library management and Rockbox playlist synchronization.
 
 modPod rebuilds playlists from Spotify CSV exports against a local music library, prepares cover art and synchronizes only the selected audio to a Rockbox player. Music files stay under your own control.
 
-**Status:** v0.1 baseline (2026-12-21). Existing matching rules are preserved; the next iteration will add recording identifiers and better matching. This snapshot contains the available saved script versions, not a byte-for-byte export of the running server.
+**Status:** v0.2 experimental comparison on a feature branch (not a production release). Existing v0.1 matching rules are preserved. This snapshot contains the available saved script versions, not a byte-for-byte export of the running server.
 
 ## Components
 
 | Script | Purpose |
 |---|---|
-| `server/modpod-voortgang.py` | Scan/cache audio metadata and produce playlist coverage and track paths |
+| `server/modpod-voortgang.py` | Stable v0.1: scan/cache audio metadata and produce playlist coverage and track paths |
+| `server/modpod-voortgang-v2.py` | Experimental identifier inventory and v0.1/v0.2 comparison (isolated reports) |
+| `server/modpod_match_v2.py` | Recording-aware matching engine |
 | `server/modpod-match-audit.py` | Diagnose rejected matches; candidates are not confirmed matches |
 | `server/modpod-cover-worker.py` | Generate Rockbox-compatible JPEG artwork sidecars |
 | `server/lidarr-csv-import.py` | Preview or register album references with Lidarr (no search initiated by this script) |
 | `macos/modpod-playlist-sync.py` | Copy selected tracks and sidecars, and generate M3U8 playlists |
 | `config/beets-auto.example.yaml` | Example Beets import settings |
 
-See [Architecture](docs/architecture.md), [Roadmap](docs/roadmap.md) and [Changelog](CHANGELOG.md).
+See [Matching v0.2](docs/matching-v2.md) for a safe test run, [Architecture](docs/architecture.md), [Roadmap](docs/roadmap.md) and [Changelog](CHANGELOG.md).
 
 ## Quick start
 
