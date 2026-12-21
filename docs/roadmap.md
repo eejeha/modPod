@@ -9,7 +9,7 @@
 ## v0.2 — matching engine
 1. Measure local ISRC, MusicBrainz recording ID, and other identifier coverage.
 2. Extend the metadata cache with a schema version and identifiers; keep the existing sync report contract.
-3. Prefer strong recording identifiers, cross-check duration and relevant version markers. Resolve ISRC to recording IDs through cached, rate-limited MusicBrainz lookups only when necessary.
+3. Prefer strong recording identifiers, cross-check duration and relevant version markers. Local IDs first, followed by opt-in cached, rate-limited MusicBrainz resolution after the identifier inventory; retain the offline run independently.
 4. Improve Unicode normalization, collaboration credits, featured artists, and equivalent title formats. Fuzzy matching is a candidate generator, not sufficient proof by itself.
 5. Protect remix, radio edit, extended, dub, live, acoustic, instrumental and other materially different versions. Treat mastering differences separately.
 6. Keep high-confidence, review-needed, and missing results distinct. Support a local, untracked override mapping.
@@ -21,6 +21,8 @@ References for research (no external implementation imported):
 - https://musicbrainz.org/doc/Style/Recording
 - https://musicbrainz.org/doc/MusicBrainz_API
 - https://rapidfuzz.github.io/RapidFuzz/
+
+The experimental implementation of local matching is documented in [Matching v0.2](matching-v2.md). Production promotion is gated on real-library review.
 
 ## Later
 - v0.3: optional Navidrome playlist generation from confirmed paths.
