@@ -101,6 +101,17 @@ def fetch(folder, track, duration, exe):
     return f"{'Beluisteren' if abs(delta) <= 2 else 'Duur wijkt af'} ({delta:+.1f} s)"
 
 
+def publish_copy(tmp, dest):
+    """Expose the fully checked copy without replacing an existing song."""
+    if os.name == "nt":
+        # Windows rename fails if dest already exists. Only move the staged
+        # copy, never the pilot original. Do not use replace() here.
+        os.rename(tmp, dest)
+    else:
+        # POSIX rename can overwrite an existing destination.
+        os.link(tmp, dest)
+
+
 def handoff(root):
     """Offer only the nine successful, still missing pilot tracks."""
     folder = root / "Data/MP3-Pilot"
@@ -147,7 +158,7 @@ def handoff(root):
                 with receipt.open("x", encoding="utf-8") as out:
                     out.write(f"{artist} - {title}\n{dest}\n")
                 try:
-                    os.link(tmp, dest)
+                    publish_copy(tmp, dest)
                 except OSError:
                     receipt.unlink()
                     raise
