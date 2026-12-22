@@ -1,5 +1,7 @@
-"""Local read-only Windows dashboard. Python 3.12, standard library only."""
+"""Local Windows dashboard. Python 3.12, standard library only."""
 import argparse
+import secrets
+from modpod_actions import Queue
 from collections import defaultdict
 import re
 import unicodedata
@@ -111,7 +113,7 @@ def annotate(root, data):
             item["paths"] = sorted({r["Bibliotheek-pad"] for r in refs if r["Status"] == "OK"})
 
 
-def snapshot(root):
+def snapshot(root, queue=None):
     data = {"rows": [], "stamp": "", "batches": [], "errors": []}
     try:
         data["rows"], data["stamp"] = read(root / "Sync/modpod-quality-details.csv", FIELDS)
@@ -126,12 +128,14 @@ def snapshot(root):
             continue
         except (OSError, ValueError, csv.Error):
             data["errors"].append(f"{title} wordt bijgewerkt of is onleesbaar.")
+    if queue:
+        queue.decorate(data)
     annotate(root, data)
     return data
 
 
 PAGE = r"""<!doctype html><html lang="nl"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>modPod · Muziekserver</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>modPod · Muziekserver 2.0</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#101315;color:#f4f6f7;font:15px/1.45 'Segoe UI',Arial,sans-serif;--mint:#79efc6;--yellow:#ffc576;--dim:#a4aeb5;--line:#303639}
 main,header{width:min(1210px,94%);margin:auto}header,.row,nav,.stats,.key{display:flex;align-items:center;gap:14px}header{height:80px;border-bottom:1px solid var(--line)}b.logo{font-size:25px;letter-spacing:-1px}svg{vertical-align:middle}.right{margin-left:auto}
@@ -140,16 +144,92 @@ small,.dim{font-size:13px;color:var(--dim)}button,input,select{font:inherit;back
 h1,h2,p{margin:0}h1{font-size:clamp(44px,5vw,68px);letter-spacing:-3px;line-height:1.2;font-weight:600}h2{font-size:18px;font-weight:600}.bar{height:9px;display:flex;background:#42494f;border-radius:5px;overflow:hidden}.bar i{background:var(--mint)}.bar i+i{background:var(--yellow)}.lead .bar{margin:19px 0;height:12px}.stats{justify-content:space-between;gap:8px}.stats strong{font-size:21px;display:block;font-weight:600}.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--mint);margin-right:7px}.job{padding:14px 0;border-bottom:1px solid var(--line)}.job:last-child{border:0;padding-bottom:0}.mint{color:var(--mint)}.amber,#error{color:var(--yellow)}
 nav{gap:4px;overflow:auto;border-bottom:1px solid var(--line);margin-bottom:20px}nav button{white-space:nowrap;background:none;border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--dim);padding:12px 15px}nav .on{color:var(--mint);border-color:currentColor}#tools{margin:16px 0;flex-wrap:wrap;gap:8px}.table{overflow:auto;border:1px solid var(--line);border-radius:14px}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:13px 17px;border-bottom:1px solid #2a3033}th{font-size:12px;font-weight:500;letter-spacing:.4px;background:#1f2427;color:#c0c9cd}td{background:#171b1e}tr:last-child td{border-bottom:0}.click{cursor:pointer}.click:hover td{background:#222a2c}td small{display:block;max-width:460px;overflow-wrap:anywhere}td strong{font-weight:550}.pill{font-size:12px;border-radius:6px;padding:4px 8px;background:#272f32;white-space:nowrap}.pct{min-width:170px}.pct .bar{margin-top:5px;height:6px}.link{padding:0;border:0;background:none;text-align:left}.link:hover{color:var(--mint)}#foot{margin:18px 0 42px;justify-content:center}#note{margin-bottom:12px}#error{white-space:pre-line}#error:not(:empty){padding-top:18px}
 @media(max-width:800px){.hero{grid-template-columns:1fr}.card{padding:18px}header .dim,.hide{display:none}.stats small{font-size:11px}td,th{padding:11px}#tools .right{margin:0}.hero{gap:10px;margin:15px 0}.row{flex-wrap:wrap}nav button{padding:12px 10px}}
+[hidden]{display:none!important}#commands,#work,#player{flex-wrap:wrap;gap:8px;margin:12px 0;padding:14px;background:#1b2224;border:1px solid var(--line);border-radius:12px}#commands button,#commands select,.acts button,#work button{padding:7px 10px;font-size:13px}.acts{display:flex;flex-wrap:wrap;gap:5px;min-width:122px}.acts small{width:100%}button:disabled{opacity:.45;cursor:default}#import{background:var(--mint);color:#11251f;font-weight:600}#player{position:sticky;bottom:10px;z-index:2;box-shadow:0 6px 25px #0009}audio{height:39px;flex:1;min-width:215px}#song{max-width:48%}progress{accent-color:var(--mint)}#commands small{width:100%}
 </style>
-<header><svg width="35" height="35" viewBox="0 0 36 36"><rect width="36" height="36" rx="10" fill="#79efc6"/><path d="M7 16v4m5-9v14m6-19v24m6-19v14m5-9v4" stroke="#101c19" stroke-width="3" stroke-linecap="round"/></svg><b class="logo">modPod</b><span class="dim">Muziekserver</span><small class="right" id="stamp"></small><button id="refresh">↻ Vernieuwen</button></header>
+<header><svg width="35" height="35" viewBox="0 0 36 36"><rect width="36" height="36" rx="10" fill="#79efc6"/><path d="M7 16v4m5-9v14m6-19v24m6-19v14m5-9v4" stroke="#101c19" stroke-width="3" stroke-linecap="round"/></svg><b class="logo">modPod</b><span class="dim">Muziekserver 2.0</span><small class="right" id="stamp"></small><button id="refresh">↻ Vernieuwen</button></header>
 <main><div id="error" role="status"></div><div class="hero"><section class="card lead" id="hero"></section>
 <section class="card"><div class="row"><h2>Serverstatus</h2><small class="right">Windows</small></div><div id="jobs">Taken ophalen…</div></section></div>
-<nav id="tabs"></nav><div id="tools" class="row"></div><div id="note" class="dim"></div><div id="table" class="table"></div><div class="row" id="foot"></div></main>
+<nav id="tabs"></nav><div id="tools" class="row"></div><div id="commands" class="row" hidden><button id="resume">↓ Start / hervat</button><button id="retry">Opnieuw bij fouten</button><button id="import">Importeer goedgekeurd</button><button id="report">Rapport starten</button><select class="right" id="mode" aria-label="Wachtrij"><option value="0">Alle nummers</option><option value="1">Te beluisteren</option><option value="2">Controle nodig</option><option value="3">Mislukt</option><option value="4">Goedgekeurd</option><option value="5">Geïmporteerd</option><option value="6">Afgewezen</option></select><small>Vaste selectie van 50 · minimaal 220 kbit/s · maximaal 2 s verschil. Afwijzen bewaart het bestand. Pauzeren stopt na het huidige nummer.</small></div>
+<div class="row" id="work" role="status" hidden><span id="message"></span><progress id="meter" class="right"></progress><button id="pause">Pauzeren</button></div><div id="note" class="dim"></div><div id="table" class="table"></div><div class="row" id="foot"></div><div class="row" hidden id="player"><strong id="song"></strong><audio controls id="audio"></audio><button id="close">Sluiten</button></div></main>
 <script>
 const $=id=>document.getElementById(id), esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'), num=n=>n.toLocaleString('nl-NL'), pct=(a,n)=>n?(100*a/n).toFixed(1).replace('.',',')+'%':'—'
 const count=(r,f)=>r.filter(f).length, ok=r=>r.Status==='OK', temp=r=>r.Status==='UPGRADE', missing=r=>r.Status==='Geen betrouwbare match', low=r=>r.Kwaliteitsstatus==='UPGRADE_QUALITY', loss=r=>r.Kwaliteitsstatus==='LOSSLESS_FORMAT', changed=r=>!!r['Oorspronkelijk audiopad']
 const labels=['Playlists','Nummers','Ontbrekend','Upgrades','Proefbatches','Audioformaten']
 let data={rows:[],batches:[]}, groups, tab=0, list='', query='', page=0, batch='', filter=0, sort=0
+let mode=0,job={},activeRows=[],pending=false
+const premium='Premium · 50'
+const ready=r=>r.audio&&r.Controle.startsWith('Beluisteren')&&r.total&&!r.exact&&!r.verified
+const eligible=r=>r.decision==='approved'&&ready(r)
+const failed=r=>!r.audio&&!r.decision
+const review=r=>r.Controle.startsWith('Duur wijkt af')||r.issue
+function actions(r,i){
+ const btn=(a,t)=>'<button data-cmd="'+a+'" data-idx="'+i+'">'+t+'</button>'
+ let html=r.audio?btn('play','▶ Luister'):''
+ if(batch===premium){
+  if(r.verified)html+='<small class="mint">Import bevestigd</small>'
+  else if(r.decision)html+='<small>'+(r.decision==='approved'?'Goedgekeurd':'Afgewezen')+'</small>'+btn('reset','Herstellen')
+  else {
+   if(ready(r))html+=btn('approve','Goedkeuren')
+   if(failed(r))html+=btn('retry','Opnieuw')
+   html+=btn('reject','Afwijzen')
+  }
+ }
+ return '<div class="acts">'+html+'</div>'+(r.issue?'<small class="amber">'+esc(r.issue)+'</small>':'')
+}
+function toolbar(all){
+ const visible=tab===4&&batch===premium
+ $('commands').hidden=!visible
+ if(!visible)return
+ const n=all.filter(eligible).length
+ $('import').textContent='Importeer goedgekeurd ('+n+')'
+ $('import').disabled=!n||job.busy
+ $('retry').disabled=!all.some(failed)||job.busy
+ $('mode').value=mode
+}
+function progress(j){
+ job=j
+ $('work').hidden=!j.text
+ $('message').textContent=(j.busy&&j.total?j.done+'/'+j.total+' · ':'')+j.text+(j.busy&&j.speed?' · '+j.speed+' per min · nog ± '+Math.ceil(j.eta/60)+' min':'')
+ $('meter').hidden=!j.total
+ $('meter').max=j.total||1;$('meter').value=j.done
+ $('pause').hidden=!j.busy
+ for(let id of ['resume','report'])$(id).disabled=j.busy
+ toolbar(activeRows)
+}
+async function send(action,ids=[]){
+ if(pending)return
+ if(action==='import'&&!confirm('Importeer alle '+ids.length+' goedgekeurde nummers in Beets, ook buiten het filter? Na verificatie start de rapporttaak.'))return
+ pending=true
+ try{
+ const res=await fetch('/action',{method:'POST',headers:{'Content-Type':'application/json','X-ModPod':'__TOKEN__'},body:JSON.stringify({action,ids})})
+ if(!res.ok)throw Error(res.status===403?'Herlaad het dashboard.':await res.text())
+ await refresh()
+ }catch(e){$('error').textContent=e.message}
+ finally{pending=false}
+}
+$('mode').onchange=e=>{mode=+e.target.value;page=0;render()}
+for(let id of ['resume','retry','report','pause'])$(id).onclick=()=>send(id)
+$('import').onclick=()=>send('import',activeRows.filter(eligible).map(r=>r['Spotify-ID']))
+$('table').onclick=e=>{
+ const b=e.target.closest('button[data-cmd]')
+ if(!b)return
+ const r=activeRows[+b.dataset.idx],t=r['Spotify-ID']
+ if(b.dataset.cmd!=='play')return send(b.dataset.cmd,[t])
+ $('player').hidden=false
+ $('song').textContent=r.Artiest+' · '+r.Titel
+ $('audio').src='/audio/'+r.audio+'/'+t
+ $('audio').play().catch(()=>$('song').textContent='Afspelen mislukt. Controleer het bestand en de browsercodec.')
+}
+$('close').onclick=()=>{$('audio').pause();$('player').hidden=true}
+setInterval(async()=>{
+ if(document.hidden||!job.busy)return
+ try{
+ const next=await (await fetch('/job')).json()
+ const update=!next.busy||next.done!==job.done
+ progress(next)
+ if(update)await refresh()
+ }catch{ $('error').textContent='Verbinding onderbroken. Vernieuw de pagina.' }
+},2000)
 function bar(a,b,n){return '<div class="bar"><i style="width:'+100*a/n+'%"></i><i style="width:'+100*b/n+'%"></i></div>'}
 function stats(r){let a=count(r,ok),b=count(r,temp);return [a,b,r.length-a-b]}
 function summary(){
@@ -171,6 +251,7 @@ function controls(){
  render()
 }
 function render(){
+ activeRows=[];toolbar([])
  let head,draw,rows,search=s=>s.toLowerCase().includes(query.trim().toLowerCase()),note=''
  if(tab===0){
  rows=[...groups].filter(([p])=>search(p)).map(([p,r])=>[p,r.length,...stats(r)])
@@ -180,9 +261,12 @@ function render(){
  note='Kies een playlist om de nummers en uitvoeringen te bekijken.'
  }else if(tab===4){
  let item=data.batches.find(x=>x.name===batch),all=item?.rows||[]
- rows=all.filter(r=>search(r.Titel+' '+r.Artiest));head=['Nummer','Duur','Controle','Overdracht','Playlistrapport']
- draw=r=>['<strong>'+esc(r.Titel)+'</strong><small>'+esc(r.Artiest)+'</small>',esc(r.Duur)+' s','<span class="'+(r.Controle.startsWith('Beluisteren')?'mint':'amber')+'">'+esc(r.Controle)+'</span>',esc(r.inbox),r.total?('<strong>'+r.exact+' / '+r.total+' betrouwbaar</strong><small>'+r.temp+' tijdelijk · '+(r.total-r.exact-r.temp)+' ontbrekend</small>'+r.paths.map(x=>'<small>'+esc(x)+'</small>').join('')):'Geen ID-koppeling']
- note=item?item.stamp+' · '+count(all,r=>r.Controle.startsWith('Beluisteren'))+' van '+all.length+' klaar om te beluisteren · '+count(all,r=>r.exact>0)+' nummers betrouwbaar gekoppeld. Een koppeling kan ook van een andere bron komen.':'Nog geen testrapport.'
+ activeRows=all;toolbar(all)
+ const pick=[()=>true,r=>ready(r)&&!r.decision,review,failed,eligible,r=>r.verified,r=>r.decision==='rejected']
+ rows=all.filter(r=>search(r.Titel+' '+r.Artiest)&&(batch!==premium||pick[mode](r)))
+ head=['Nummer','Controle','Overdracht','Playlistrapport','Acties']
+ draw=r=>['<strong>'+esc(r.Titel)+'</strong><small>'+esc(r.Artiest)+' · '+esc(r.Duur)+' s</small>','<small class="'+(r.Controle.startsWith('Beluisteren')?'mint':'amber')+'">'+esc(r.Controle)+'</small>',r.verified?'<small class="mint">'+esc(r.verified)+'</small>':esc(r.inbox),r.total?('<strong>'+r.exact+' / '+r.total+' betrouwbaar</strong><small>'+r.temp+' tijdelijk · '+(r.total-r.exact-r.temp)+' ontbrekend</small>'+r.paths.map(x=>'<small>'+esc(x)+'</small>').join('')):'Geen ID-koppeling',actions(r,all.indexOf(r))]
+ note=item?(item.stamp+' · '+all.length+' gecontroleerd · '+count(all,r=>r.Controle.startsWith('Beluisteren'))+' binnen grenzen · '+count(all,r=>r.exact>0)+' betrouwbaar gekoppeld. Een koppeling kan ook van een andere bron komen.'):'Nog geen testrapport.'
  }else if(tab===5){
  const formats=new Map(),files=new Set()
  for(const r of data.rows){
@@ -211,32 +295,101 @@ function render(){
  $('foot').innerHTML=pages>1?'<button id="prev">Vorige</button> '+(page+1)+' / '+pages+' <button id="next">Volgende</button>':''
  if(pages>1){$('prev').disabled=!page;$('next').disabled=page===pages-1;for(let [id,n] of [['prev',-1],['next',1]])$(id).onclick=()=>{page+=n;render();$('tabs').scrollIntoView()}}
 }
+let again=false
 async function refresh(){
- if($('refresh').disabled)return
+ if($('refresh').disabled){again=true;return}
  $('refresh').disabled=true
  try{
  data=await (await fetch('/data')).json();groups=new Map()
  for(let r of data.rows){if(!groups.has(r.Playlist))groups.set(r.Playlist,[]);groups.get(r.Playlist).push(r)}
- $('error').textContent=data.errors.join('\n');summary()
+ $('error').textContent=data.errors.join('\n');summary();progress(data.job)
  if(document.activeElement===$('q')){if(!groups.has(list))list='';render()}else controls()
+ if(job.busy)return
  let jobs=await (await fetch('/tasks')).json()
  $('jobs').innerHTML=['modPod-Voortgang','Beets-AutoImport'].map((name,i)=>{
  let j=jobs[name],running=j?.state==='Running'
  return '<div class="job"><div class="row">'+['Playlistrapport','Beets-import'][i]+'<span class="right '+(!j?'dim':running||j.code===0?'mint':'amber')+'">'+(!j?'Onbekend':running?'Actief':j.state==='Disabled'?'Uitgeschakeld':j.code===0?'Taak geslaagd':'Code '+esc(j.code))+'</span></div><small>'+name+(j?' · '+esc(j.time):'')+'</small></div>'}).join('')
- }catch(e){$('error').textContent='Geen verbinding met de lokale dashboardserver. Start modPod opnieuw.'}finally{$('refresh').disabled=false}
+ }catch(e){$('error').textContent='Geen verbinding met de lokale dashboardserver. Start modPod opnieuw.'}finally{$('refresh').disabled=false;if(again){again=false;refresh()}}
 }
 $('refresh').onclick=refresh;refresh();setInterval(()=>{if(!document.hidden)refresh()},30000)
 </script></html>"""
 
 
 class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        host = f"127.0.0.1:{self.server.server_port}"
+        if (self.path != "/action" or self.headers.get("Host") != host
+                or self.headers.get("Origin") != "http://" + host
+                or self.headers.get("X-ModPod") != self.server.token
+                or self.headers.get_content_type() != "application/json"):
+            return self.send_error(403)
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 4096:
+                raise ValueError("Ongeldige aanvraag")
+            req = json.loads(self.rfile.read(length))
+            self.server.queue.action(req["action"], req["ids"])
+            self.send_response(204)
+            self.end_headers()
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            self.send_response(400)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(str(exc).encode())
+
+    def audio(self, kind, track):
+        if self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin":
+            return self.send_error(403)
+        try:
+            file = self.server.queue.file(track, kind)
+            size = file.stat().st_size
+            stream = file.open("rb")
+        except (OSError, ValueError):
+            return self.send_error(404)
+        with stream:
+            start, end = 0, size - 1
+            header = self.headers.get("Range")
+            if header:
+                match = re.fullmatch(r"bytes=([0-9]{1,16})-([0-9]{0,16})", header)
+                if not match:
+                    return self.send_error(416)
+                start = int(match[1])
+                end = min(int(match[2] or end), end)
+                if start > end:
+                    return self.send_error(416)
+            self.send_response(206 if header else 200)
+            if header:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.send_header("Content-Type", "audio/mp4" if kind == "aac" else "audio/mpeg")
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(end-start+1))
+            self.end_headers()
+            stream.seek(start)
+            remaining = end-start+1
+            try:
+                while remaining:
+                    chunk = stream.read(min(remaining, 65536))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+            except (ConnectionResetError, BrokenPipeError):
+                pass
+
     def do_GET(self):
         if self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
             return self.send_error(403)
-        if self.path == "/":
-            content, mime = PAGE, "text/html"
+        audio = re.fullmatch("/audio/(aac|mp3)/([A-Za-z0-9]{22})", self.path)
+        if audio:
+            return self.audio(*audio.groups())
+        if self.path == "/job":
+            content, mime = json.dumps(self.server.queue.job.copy()), "application/json"
+        elif self.path == "/":
+            content, mime = PAGE.replace("__TOKEN__", self.server.token), "text/html"
         elif self.path in {"/data", "/tasks"}:
-            content = json.dumps(tasks() if self.path == "/tasks" else snapshot(self.server.root))
+            content = json.dumps(tasks() if self.path == "/tasks" else snapshot(self.server.root, self.server.queue))
             mime = "application/json"
         else:
             return self.send_error(404)
@@ -262,8 +415,10 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
         server.root = args.root
+        server.token = secrets.token_hex(32)
+        server.queue = Queue(args.root, snapshot)
         url = f"http://127.0.0.1:{server.server_port}/"
-        print(f"modPod  {url}  |  Alleen lezen. Stop met Ctrl+C.", flush=True)
+        print(f"modPod  {url}  |  Lokaal dashboard. Stop met Ctrl+C.", flush=True)
         if not args.no_browser:
             Timer(0.3, webbrowser.open, args=(url,)).start()
         try:
