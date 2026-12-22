@@ -2,6 +2,8 @@
 import argparse
 import csv
 import json
+import os
+import tempfile
 import re
 import shutil
 import subprocess
@@ -36,13 +38,16 @@ def rows(path):
         yield from csv.DictReader(stream)
 
 
-def plan(root):
+def plan(root, extended=False):
     reports = root / "Data/MatchV2/Scheduled"
     missing = defaultdict(int)
+    labels = {}
     for r in rows(reports / "Quality/modpod-aanvullen-mp3.csv"):
         n = int(r["Zonder vervanger"])
         if n > 0:
-            missing[meta(r["Artiest"], r["Titel"], r["Album"])] += n
+            k = meta(r["Artiest"], r["Titel"], r["Album"])
+            missing[k] += n
+            labels[k] = r["Artiest"], r["Titel"]
     ids = defaultdict(set)
     for r in rows(reports / "modpod-v2-mb-comparison.csv"):
         k = meta(r["Artiest"], r["Titel"], r["Album"])
@@ -56,16 +61,22 @@ def plan(root):
             if duration and r.get("Track URI"):
                 durations[r["Track URI"], meta(r["Artist Name(s)"], r["Track Name"], r["Album Name"])].add(int(duration))
     seen = set()
-    for artist, title in PILOT:
-        keys = [k for k in missing if k[:2] == meta(artist, title, "")[:2]]
-        if len(keys) != 1 or len(ids[keys[0]]) != 1:
-            print(f"Overgeslagen: {artist} - {title} (ontbreekt of meerduidig)")
+    if extended:
+        excluded = {meta(a, t, "")[:2] for a, t in PILOT}
+        candidates = [(k, *labels[k]) for k in sorted(missing, key=lambda x: -missing[x])
+                      if k[:2] not in excluded]
+    else:
+        candidates = []
+        for artist, title in PILOT:
+            keys = [k for k in missing if k[:2] == meta(artist, title, "")[:2]]
+            if len(keys) == 1:
+                candidates.append((keys[0], artist, title))
+    for k, artist, title in candidates:
+        if len(ids[k]) != 1:
             continue
-        k = keys[0]
         uri, = ids[k]
         times = durations[uri, k]
         if not re.fullmatch(r"spotify:track:[A-Za-z0-9]{22}", uri) or len(times) != 1 or min(times) <= 0 or uri in seen:
-            print(f"Overgeslagen: {title} (controleer ID of duur)")
             continue
         seen.add(uri)
         yield artist, title, uri.split(":")[-1], min(times)/1000, missing[k]
@@ -90,15 +101,94 @@ def fetch(folder, track, duration, exe):
     return f"{'Beluisteren' if abs(delta) <= 2 else 'Duur wijkt af'} ({delta:+.1f} s)"
 
 
+def handoff(root):
+    """Offer only the nine successful, still missing pilot tracks."""
+    folder = root / "Data/MP3-Pilot"
+    inbox = root / "Incoming"
+    if not inbox.is_dir() or inbox.resolve() != inbox or not shutil.which("ffprobe") or not shutil.which("ffmpeg"):
+        raise SystemExit("Controleer Incoming, ffprobe en ffmpeg.")
+    approved = {
+        "7IdhBU2ogp3UHZN78U4rdk", "7tkPw0P56OY7TunYp1PXnQ", "62riJ0xoU85dZWPM9XvrhA",
+        "4tNCSo5ZDCDWjUnlggKqnU", "7mNUn9H7uz4SmjYmIvB3Ln", "7KxcWHug9EZmXYRcE1y51T",
+        "0Z4JxIUypHechAh4pfFObG", "00RHrZB3i6B6PwX30ouZBK", "24044eBNrflBB1W8jQrGOs",
+    }
+    checked = {r["Spotify-ID"] for r in rows(folder / "controle.csv")
+               if r["Controle"].startswith("Beluisteren (")}
+    sent = 0
+    for artist, title, track, duration, count in plan(root):
+        if track not in approved & checked:
+            continue
+        file = folder / track / "pilot.mp3"
+        receipt = file.with_name("aangeboden.txt")
+        dest = inbox / f"modPod-{track}.mp3"
+        if receipt.exists() or dest.exists():
+            print(f"Al aangeboden: {title}")
+            continue
+        try:
+            if not file.is_file() or file.resolve() != file:
+                raise ValueError("pilotbestand ontbreekt of is een koppeling")
+            with tempfile.TemporaryDirectory(dir=folder) as temp:
+                tmp = Path(temp) / "audio.part"
+                shutil.copyfile(file, tmp)
+                info = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "a:0",
+                    "-show_entries", "stream=codec_name:format=duration:format_tags=title,artist",
+                    "-of", "json", str(tmp)], timeout=30))
+                tags = {k.lower(): v for k, v in info["format"]["tags"].items()}
+                def compact(value):
+                    return "".join(c for c in norm(value) if c.isalnum())
+                if (not info["streams"] or info["streams"][0]["codec_name"] != "mp3"
+                        or not abs(float(info["format"]["duration"]) - duration) <= 2
+                        or compact(tags["title"]) != compact(title)
+                        or not compact(tags["artist"]).startswith(compact(artist.split(";")[0]))):
+                    raise ValueError(f"codec, duur of tags wijken af: {tags}")
+                subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(tmp),
+                                "-map", "0:a:0", "-f", "null", "-"], check=True, timeout=120)
+                # Atomic no-overwrite publication on the same volume. Never link the pilot original.
+                with receipt.open("x", encoding="utf-8") as out:
+                    out.write(f"{artist} - {title}\n{dest}\n")
+                try:
+                    os.link(tmp, dest)
+                except OSError:
+                    receipt.unlink()
+                    raise
+                sent += 1
+                print(f"Aangeboden: {artist} - {title}")
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            print(f"Controle nodig: {title} ({error})")
+    print(f"{sent} nieuw aangeboden aan Beets. Import nog niet bevestigd.")
+
+
+def next_batch(root, folder, download):
+    choices = {item[2]: item for item in plan(root, extended=True)}
+    manifest = folder / "selectie.json"
+    if manifest.exists():
+        tracks = json.loads(manifest.read_text(encoding="utf-8"))
+        if not isinstance(tracks, list) or len(tracks) > 50 or len(set(tracks)) != len(tracks):
+            raise SystemExit("Ongeldige selectie")
+    else:
+        tracks = [t for t in choices if not (root / "Data/MP3-Pilot" / t).exists()][:50]
+        if download and tracks:
+            folder.mkdir(parents=True, exist_ok=True)
+            with manifest.open("x", encoding="utf-8") as f:
+                json.dump(tracks, f)
+    return [choices[t] for t in tracks if t in choices]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--download", action="store_true")
+    parser.add_argument("--beets", action="store_true", help="bied de negen pilotbestanden aan via Incoming")
+    parser.add_argument("--next50", action="store_true", help="aparte proef met maximaal vijftig nieuwe nummers")
     args = parser.parse_args()
+    if args.beets and (args.download or args.next50):
+        parser.error("Gebruik --beets afzonderlijk.")
     root = Path(r"D:\Music")
-    folder = root / "Data/MP3-Pilot"
+    if args.beets:
+        return handoff(root)
+    folder = root / ("Data/MP3-Pilot-50" if args.next50 else "Data/MP3-Pilot")
     exe = root / "Tools/spotdl/Scripts/spotdl.exe"
-    batch = list(plan(root))
-    print(f"{len(batch)}/10 kandidaten, {sum(x[-1] for x in batch)} ontbrekende playlistregels")
+    batch = next_batch(root, folder, args.download) if args.next50 else list(plan(root))
+    print(f"{len(batch)}/{50 if args.next50 else 10} kandidaten, {sum(x[-1] for x in batch)} ontbrekende playlistregels")
     for artist, title, track, duration, count in batch:
         print(f"{count}x {artist} - {title} ({duration:.1f} s) {track}")
     if not args.download or not batch:
