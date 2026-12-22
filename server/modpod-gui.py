@@ -1,5 +1,8 @@
 """Local read-only Windows dashboard. Python 3.12, standard library only."""
 import argparse
+from collections import defaultdict
+import re
+import unicodedata
 import csv
 import json
 import os
@@ -50,6 +53,64 @@ def tasks():
         return {}
 
 
+def position(row):
+    name = norm(row["Playlist"]).replace("\ufe0f", "")
+    compact = "".join(c for c in name if c.isalnum())
+    return ("liked" if compact == "likedsongs" else compact or name, row["Volgorde"])
+
+
+def norm(text):
+    return unicodedata.normalize("NFC", text.strip()).casefold()
+
+
+def annotate(root, data):
+    """Match by Spotify ID only when report position and metadata agree."""
+    matched = defaultdict(list)
+    index = {position(row): row for row in data["rows"]}
+    path = root / "Data/MatchV2/Scheduled/modpod-v2-mb-comparison.csv"
+    try:
+        if len(index) != len(data["rows"]):
+            raise ValueError("Dubbele rapportpositie")
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            for ref in csv.DictReader(stream, strict=True):
+                row = index.pop(position(ref))
+                if any(norm(ref[k]) != norm(row[k]) for k in ("Titel", "Artiest", "Album")):
+                    raise ValueError("Afwijkende metadata")
+                matched[ref["Override-key"]].append(row)
+        if index:
+            raise ValueError("Onvolledig rapport")
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, csv.Error):
+        matched.clear()
+        if data["batches"]:
+            data["errors"].append("Spotify-ID’s nog niet gekoppeld. Controleer of beide rapporten uit dezelfde scan komen.")
+    for batch in data["batches"]:
+        for item in batch["rows"]:
+            track = item["Spotify-ID"]
+            item["inbox"] = "Buiten Beets"
+            if not re.fullmatch("[a-zA-Z0-9]{22}", track):
+                item["inbox"] = "ID onbekend"
+                continue
+            if batch["name"] == "MP3 · 10":
+                receipt = root / "Data/MP3-Pilot" / track / "aangeboden.txt"
+                incoming = root / "Incoming"
+                try:
+                    if (incoming / f"modPod-{track}.mp3").is_file():
+                        item["inbox"] = "In Incoming"
+                    elif not incoming.is_dir():
+                        item["inbox"] = "Incoming onbekend"
+                    elif receipt.is_file():
+                        item["inbox"] = "Aangeboden · uit Incoming"
+                    else:
+                        item["inbox"] = "Geen ontvangstbewijs"
+                except OSError:
+                    item["inbox"] = "Incoming onbekend"
+            refs = matched.get("spotify:track:" + track, [])
+            item["total"] = len(refs)
+            item["exact"] = sum(r["Status"] == "OK" for r in refs)
+            item["temp"] = sum(r["Status"] == "UPGRADE" for r in refs)
+            item["paths"] = sorted({r["Bibliotheek-pad"] for r in refs if r["Status"] == "OK"})
+
+
 def snapshot(root):
     data = {"rows": [], "stamp": "", "batches": [], "errors": []}
     try:
@@ -65,6 +126,7 @@ def snapshot(root):
             continue
         except (OSError, ValueError, csv.Error):
             data["errors"].append(f"{title} wordt bijgewerkt of is onleesbaar.")
+    annotate(root, data)
     return data
 
 
@@ -86,7 +148,7 @@ nav{gap:4px;overflow:auto;border-bottom:1px solid var(--line);margin-bottom:20px
 <script>
 const $=id=>document.getElementById(id), esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'), num=n=>n.toLocaleString('nl-NL'), pct=(a,n)=>n?(100*a/n).toFixed(1).replace('.',',')+'%':'—'
 const count=(r,f)=>r.filter(f).length, ok=r=>r.Status==='OK', temp=r=>r.Status==='UPGRADE', missing=r=>r.Status==='Geen betrouwbare match', low=r=>r.Kwaliteitsstatus==='UPGRADE_QUALITY', loss=r=>r.Kwaliteitsstatus==='LOSSLESS_FORMAT', changed=r=>!!r['Oorspronkelijk audiopad']
-const labels=['Playlists','Nummers','Ontbrekend','Upgrades','Proefbatches']
+const labels=['Playlists','Nummers','Ontbrekend','Upgrades','Proefbatches','Audioformaten']
 let data={rows:[],batches:[]}, groups, tab=0, list='', query='', page=0, batch='', filter=0, sort=0
 function bar(a,b,n){return '<div class="bar"><i style="width:'+100*a/n+'%"></i><i style="width:'+100*b/n+'%"></i></div>'}
 function stats(r){let a=count(r,ok),b=count(r,temp);return [a,b,r.length-a-b]}
@@ -103,7 +165,7 @@ function controls(){
  let names=['Alle playlists',...groups.keys()], bs=data.batches.map(x=>x.name)
  if(!bs.includes(batch))batch=bs[0]
  if(!groups.has(list))list=''
- $('tools').innerHTML='<input id="q" aria-label="Zoeken" placeholder="'+(tab?'Zoek op nummer of artiest…':'Zoek een playlist…')+'">'+(tab===0?'<select id="sort">'+options(['Rapportvolgorde','Meeste ontbrekend','Laagste dekking'],sort)+'</select>':tab===4?'<select id="batch">'+options(bs,bs.indexOf(batch))+'</select>':'<select id="list">'+options(names,Math.max(0,names.indexOf(list)))+'</select>')+(tab===3?'<select id="filter">'+options(['Alle upgrades','Tijdelijke opname','Kwaliteit verbeteren','FLAC-vervanging'],filter)+'</select>':'')+'<small class="right" id="total"></small>'
+ $('tools').innerHTML='<input id="q" aria-label="Zoeken" placeholder="'+(tab===5?'Zoek een formaat…':tab?'Zoek op nummer of artiest…':'Zoek een playlist…')+'">'+(tab===0?'<select id="sort">'+options(['Rapportvolgorde','Meeste ontbrekend','Laagste dekking'],sort)+'</select>':tab===5?'':tab===4?'<select id="batch">'+options(bs,bs.indexOf(batch))+'</select>':'<select id="list">'+options(names,Math.max(0,names.indexOf(list)))+'</select>')+(tab===3?'<select id="filter">'+options(['Alle upgrades','Tijdelijke opname','Kwaliteit verbeteren','FLAC-vervanging'],filter)+'</select>':'')+'<small class="right" id="total"></small>'
  $('q').value=query;$('q').oninput=e=>{query=e.target.value;page=0;render()}
  for(let [id,fn] of Object.entries({list:i=>list=i?names[i]:'',batch:i=>batch=bs[i],filter:i=>filter=i,sort:i=>sort=i}))if($(id))$(id).onchange=e=>{fn(+e.target.value);page=0;render()}
  render()
@@ -118,9 +180,22 @@ function render(){
  note='Kies een playlist om de nummers en uitvoeringen te bekijken.'
  }else if(tab===4){
  let item=data.batches.find(x=>x.name===batch),all=item?.rows||[]
- rows=all.filter(r=>search(r.Titel+' '+r.Artiest));head=['Nummer','Duur','Regels','Controle']
- draw=r=>['<strong>'+esc(r.Titel)+'</strong><small>'+esc(r.Artiest)+'</small>',esc(r.Duur)+' s',esc(r.Regels),'<span class="'+(r.Controle.startsWith('Beluisteren')?'mint':'amber')+'">'+esc(r.Controle)+'</span>']
- note=item?item.stamp+' · '+count(all,r=>r.Controle.startsWith('Beluisteren'))+' van '+all.length+' klaar om te beluisteren. Import wordt hier niet bevestigd.':'Nog geen testrapport.'
+ rows=all.filter(r=>search(r.Titel+' '+r.Artiest));head=['Nummer','Duur','Controle','Overdracht','Playlistrapport']
+ draw=r=>['<strong>'+esc(r.Titel)+'</strong><small>'+esc(r.Artiest)+'</small>',esc(r.Duur)+' s','<span class="'+(r.Controle.startsWith('Beluisteren')?'mint':'amber')+'">'+esc(r.Controle)+'</span>',esc(r.inbox),r.total?('<strong>'+r.exact+' / '+r.total+' betrouwbaar</strong><small>'+r.temp+' tijdelijk · '+(r.total-r.exact-r.temp)+' ontbrekend</small>'+r.paths.map(x=>'<small>'+esc(x)+'</small>').join('')):'Geen ID-koppeling']
+ note=item?item.stamp+' · '+count(all,r=>r.Controle.startsWith('Beluisteren'))+' van '+all.length+' klaar om te beluisteren · '+count(all,r=>r.exact>0)+' nummers betrouwbaar gekoppeld. Een koppeling kan ook van een andere bron komen.':'Nog geen testrapport.'
+ }else if(tab===5){
+ const formats=new Map(),files=new Set()
+ for(const r of data.rows){
+ const path=r['Bibliotheek-pad'].replaceAll(String.fromCharCode(92),'/').normalize('NFC').toLowerCase()
+ if(!path)continue
+ const ext=path.split('.').pop().toUpperCase()
+ if(!formats.has(ext))formats.set(ext,{name:ext,unique:new Set(),n:0,loss:0,temp:0,low:0})
+ const f=formats.get(ext);files.add(path);f.unique.add(path);f.n++;if(loss(r))f.loss++;if(low(r))f.low++;if(temp(r))f.temp++
+ }
+ rows=[...formats.values()].filter(f=>search(f.name)).sort((a,b)=>b.unique.size-a.unique.size)
+ head=['Formaat','Unieke bestanden','Playlistregels','Lossless','Kwaliteit upgraden','Tijdelijk']
+ draw=f=>['<strong>'+esc(f.name)+'</strong>',num(f.unique.size)+bar(f.unique.size,0,files.size),num(f.n),num(f.loss),num(f.low),num(f.temp)]
+ note=num(files.size)+' unieke audiopaden in de selectie. Formaat volgens extensie. De laatste drie kolommen tellen playlistregels.'
  }else{
  let all=list?groups.get(list):data.rows
  rows=all.filter(r=>(tab!==2||missing(r))&&(tab!==3||[x=>temp(x)||low(x)||changed(x),temp,low,changed][filter](r))&&search([r.Titel,r.Artiest,r.Album,r['Vervangende titel'],r['Bibliotheek-pad']].join(' ')))
