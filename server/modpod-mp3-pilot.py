@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import re
+import shlex
 import shutil
 import subprocess
 import unicodedata
@@ -199,7 +200,18 @@ def measure_aac(file, duration):
     return f"{label} | AAC {rate:.1f} kbit/s | {delta:+.1f} s"
 
 
-def fetch_aac(folder, track, duration, exe, cookies):
+def modpod_profile():
+    appdata = os.environ.get("APPDATA")
+    if not appdata:
+        raise SystemExit("APPDATA ontbreekt. Start als de Windows-gebruiker van modPod.")
+    root = Path(appdata) / "Mozilla/Firefox/Profiles"
+    profiles = [p for p in root.glob("*.modPod") if (p / "cookies.sqlite").is_file()]
+    if len(profiles) != 1:
+        raise SystemExit("Geen uniek Firefox-profiel *.modPod. Controleer about:profiles.")
+    return profiles[0]
+
+
+def fetch_aac(folder, track, duration, exe, profile):
     target = folder / track
     target.mkdir(exist_ok=True)
     file = target / "pilot.m4a"
@@ -207,7 +219,8 @@ def fetch_aac(folder, track, duration, exe, cookies):
         return measure_aac(file, duration)
     with tempfile.TemporaryDirectory(dir=target) as tmp:
         cmd = [str(exe), "download", "https://open.spotify.com/track/" + track,
-               "--format", "m4a", "--bitrate", "disable", "--cookie-file", str(cookies),
+               "--format", "m4a", "--bitrate", "disable",
+               "--yt-dlp-args=" + shlex.join(["--cookies-from-browser", "firefox:" + profile.as_posix()]),
                "--output", "pilot.{output-ext}", "--overwrite", "skip"]
         subprocess.run(cmd, cwd=tmp, check=True, timeout=360)
         candidate = Path(tmp) / "pilot.m4a"
@@ -236,13 +249,14 @@ def main():
     folder = root / ("Data/MP3-Pilot-50" if args.next50 else "Data/MP3-Pilot")
     exe = root / "Tools/spotdl/Scripts/spotdl.exe"
     batch = next_batch(root, folder, args.download) if args.next50 else list(plan(root))
-    cookies = Path.home() / ".modpod" / "youtube.txt"
+    profile = None
     if args.next50:
         folder = root / "Data/M4A-Pilot-50"
         if args.test_one:
             batch = batch[:1]
-        if args.download and not cookies.is_file():
-            raise SystemExit(f"Geen Premium-sessie. Lokaal cookiebestand ontbreekt: {cookies}")
+        if args.download:
+            profile = modpod_profile()
+            print("AAC-proef via Firefox-profiel modPod")
     print(f"{len(batch)}/{50 if args.next50 else 10} kandidaten, {sum(x[-1] for x in batch)} ontbrekende playlistregels")
     for artist, title, track, duration, count in batch:
         print(f"{count}x {artist} - {title} ({duration:.1f} s) {track}")
@@ -260,7 +274,7 @@ def main():
             print(f"[{i}/{len(batch)}] {artist} - {title}", flush=True)
             try:
                 if args.next50:
-                    status = fetch_aac(folder, track, duration, exe, cookies)
+                    status = fetch_aac(folder, track, duration, exe, profile)
                 else:
                     status = fetch(folder, track, duration, exe)
             except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
