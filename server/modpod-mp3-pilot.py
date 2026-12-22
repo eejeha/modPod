@@ -185,12 +185,49 @@ def next_batch(root, folder, download):
     return [choices[t] for t in tracks if t in choices]
 
 
+def measure_aac(file, duration):
+    info = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "a:0",
+        "-show_entries", "stream=codec_name,bit_rate,duration", "-of", "json", str(file)], timeout=30)
+    streams = json.loads(info)["streams"]
+    if not streams or streams[0].get("codec_name") != "aac":
+        return "Geen AAC"
+    audio = streams[0]
+    rate = int(audio["bit_rate"]) / 1000
+    delta = float(audio["duration"]) - duration
+    # Screening threshold, not proof of Premium or original source quality.
+    label = "Lage bitrate" if rate < 220 else ("Beluisteren" if abs(delta) <= 2 else "Duur wijkt af")
+    return f"{label} | AAC {rate:.1f} kbit/s | {delta:+.1f} s"
+
+
+def fetch_aac(folder, track, duration, exe, cookies):
+    target = folder / track
+    target.mkdir(exist_ok=True)
+    file = target / "pilot.m4a"
+    if file.exists():
+        return measure_aac(file, duration)
+    with tempfile.TemporaryDirectory(dir=target) as tmp:
+        cmd = [str(exe), "download", "https://open.spotify.com/track/" + track,
+               "--format", "m4a", "--bitrate", "disable", "--cookie-file", str(cookies),
+               "--output", "pilot.{output-ext}", "--overwrite", "skip"]
+        subprocess.run(cmd, cwd=tmp, check=True, timeout=360)
+        candidate = Path(tmp) / "pilot.m4a"
+        if not candidate.is_file():
+            return "Geen M4A"
+        status = measure_aac(candidate, duration)
+        if status.startswith(("Beluisteren", "Duur wijkt af")):
+            publish_copy(candidate, file)
+        return status
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--download", action="store_true")
     parser.add_argument("--beets", action="store_true", help="bied de negen pilotbestanden aan via Incoming")
     parser.add_argument("--next50", action="store_true", help="aparte proef met maximaal vijftig nieuwe nummers")
+    parser.add_argument("--test-one", action="store_true", help="test één M4A uit de vaste selectie van 50")
     args = parser.parse_args()
+    if args.test_one:
+        args.next50 = args.download = True
     if args.beets and (args.download or args.next50):
         parser.error("Gebruik --beets afzonderlijk.")
     root = Path(r"D:\Music")
@@ -199,6 +236,13 @@ def main():
     folder = root / ("Data/MP3-Pilot-50" if args.next50 else "Data/MP3-Pilot")
     exe = root / "Tools/spotdl/Scripts/spotdl.exe"
     batch = next_batch(root, folder, args.download) if args.next50 else list(plan(root))
+    cookies = Path.home() / ".modpod" / "youtube.txt"
+    if args.next50:
+        folder = root / "Data/M4A-Pilot-50"
+        if args.test_one:
+            batch = batch[:1]
+        if args.download and not cookies.is_file():
+            raise SystemExit(f"Geen Premium-sessie. Lokaal cookiebestand ontbreekt: {cookies}")
     print(f"{len(batch)}/{50 if args.next50 else 10} kandidaten, {sum(x[-1] for x in batch)} ontbrekende playlistregels")
     for artist, title, track, duration, count in batch:
         print(f"{count}x {artist} - {title} ({duration:.1f} s) {track}")
@@ -207,20 +251,28 @@ def main():
     if not exe.is_file() or not all(shutil.which(x) for x in ("ffprobe", "ffmpeg")):
         raise SystemExit("Controleer spotDL, ffmpeg en ffprobe.")
     folder.mkdir(parents=True, exist_ok=True)
-    with (folder / "controle.csv").open("w", encoding="utf-8-sig", newline="") as out:
+    report = folder / ("test.csv" if args.test_one else "controle.csv")
+    with report.open("w", encoding="utf-8-sig", newline="") as out:
         writer = csv.writer(out)
         writer.writerow(["Artiest", "Titel", "Spotify-ID", "Duur", "Regels", "Controle"])
         for i, item in enumerate(batch, 1):
             artist, title, track, duration, count = item
             print(f"[{i}/{len(batch)}] {artist} - {title}", flush=True)
             try:
-                status = fetch(folder, track, duration, exe)
+                if args.next50:
+                    status = fetch_aac(folder, track, duration, exe, cookies)
+                else:
+                    status = fetch(folder, track, duration, exe)
             except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
                 status = f"Fout: {error}"
             writer.writerow([*item, status])
             out.flush()
             print(status, flush=True)
-    print(f"Controle: {folder / 'controle.csv'} | niets geïmporteerd")
+            if args.next50 and (status.startswith("Lage bitrate") or
+                                (i == 1 and not status.startswith("Beluisteren"))):
+                print("Batch gepauzeerd. Controleer het resultaat voor je verdergaat.")
+                break
+    print(f"Controle: {report} | niets geïmporteerd")
 
 
 if __name__ == "__main__":
