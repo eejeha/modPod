@@ -31,7 +31,7 @@ def safe_rel(raw):
     p = PurePosixPath(s)
     if not s or p.is_absolute() or ":" in s or any(x in (".", "..") for x in s.split("/")) or "\n" in s or "\r" in s:
         raise ValueError(f"Ongeldig relatief pad: {raw!r}")
-    if p.suffix.lower() not in AUDIO:
+    if p.name.startswith("._") or p.suffix.lower() not in AUDIO:
         raise ValueError(f"Geen ondersteund audiobestand: {raw!r}")
     return Path(*p.parts)
 
@@ -65,7 +65,8 @@ def transfer(src, dst):
     fd, tmp = tempfile.mkstemp(prefix=".modpod-", suffix=".part", dir=dst.parent)
     os.close(fd)
     try:
-        shutil.copyfile(src, tmp)
+        with src.open("rb") as reader, open(tmp, "wb") as writer:
+            shutil.copyfileobj(reader, writer, length=1024 * 1024)
         after = src.stat()
         if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
             raise OSError(f"Bron veranderd tijdens kopieren: {src}")
@@ -130,11 +131,106 @@ def missing_csv(rows):
     writer.writerows(rows)
     return buffer.getvalue()
 
+def fingerprint(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def identical(source, target, flac=False):
+    """Compare actual bytes, including files skipped by the timestamp check."""
+    a, b = source.stat(), target.stat()
+    if not a.st_size or a.st_size != b.st_size:
+        return False
+    with source.open("rb") as left, target.open("rb") as right:
+        if flac and (left.read(4) != b"fLaC" or right.read(4) != b"fLaC"):
+            return False
+        while True:
+            chunk = left.read(1024 * 1024)
+            if chunk != right.read(1024 * 1024):
+                return False
+            if not chunk:
+                break
+    return fingerprint(a) == fingerprint(source.stat()) and fingerprint(b) == fingerprint(target.stat())
+
+
+def playlist_references(ipod, generated):
+    # Protect even ambiguous relative paths by matching the filename alone.
+    from urllib.parse import unquote
+    refs = set()
+
+    def fail(error):
+        raise error
+
+    for folder, dirs, names in os.walk(ipod, onerror=fail):
+        root = Path(folder)
+        if root == ipod:
+            dirs[:] = [d for d in dirs if d not in {".Spotlight-V100", ".Trashes", ".fseventsd", "System Volume Information"}]
+        if any((root / d).is_symlink() for d in dirs):
+            raise ValueError("symbolische map op iPod")
+        for name in names:
+            path = root / name
+            if name.startswith("._") or path.suffix.lower() not in {".m3u", ".m3u8", ".pls"}:
+                continue
+            if path in generated:
+                continue
+            if path.is_symlink():
+                raise ValueError(f"symbolische playlist: {path}")
+            data = path.read_text(encoding="utf-8-sig")
+            if "\0" in data:
+                raise ValueError(f"onbekende playlistcodering: {path}")
+            for line in data.splitlines():
+                for raw in (line, unquote(line, errors="replace")):
+                    if path.suffix.lower() == ".pls":
+                        raw = raw.partition("=")[2]
+                    refs.add(key(raw.replace("\\", "/").split("/")[-1].strip().strip('"')))
+    return refs
+
+
+def cleanup(ipod, src, dst, extras, replacements, generated, apply):
+    candidates = [(rel, replacements[key(rel)]) for rel, _ in extras if key(rel) in replacements]
+    print(f"Oude versies buiten selectie: {len(candidates)}")
+    if not candidates:
+        return
+    try:
+        refs = playlist_references(ipod, set() if apply else generated)
+    except (OSError, ValueError) as error:
+        print(f"Opruimen overgeslagen: playlistcontrole mislukt ({error}).")
+        return
+    count = size = 0
+    for old, targets in candidates:
+        try:
+            if key(old.name.strip()) in refs:
+                raise ValueError("nog in playlist")
+            if len(targets) != 1 or None in targets:
+                raise ValueError("geen eenduidige geverifieerde FLAC")
+            new = next(iter(targets))
+            original, local = within(src, old), within(dst, old)
+            source, copied = within(src, new), within(dst, new)
+            if local.resolve() != local or copied.resolve() != copied:
+                raise ValueError("symbolisch pad")
+            before = local.stat()
+            if not identical(original, local):
+                raise ValueError("oude kopie wijkt af van bron")
+            if apply and not identical(source, copied, flac=True):
+                raise ValueError("FLAC-verificatie mislukt")
+            if apply:
+                if local.resolve() != local or fingerprint(local.stat()) != fingerprint(before):
+                    raise ValueError("bestand gewijzigd")
+                local.unlink()
+            count += 1
+            size += before.st_size
+            print(f"{'Opgeruimd' if apply else 'Na FLAC-controle'}: {old} -> {new}")
+        except (OSError, ValueError) as error:
+            print(f"Behouden: {old} ({error})")
+    label = "Verwijderd" if apply else "Mogelijk op te ruimen"
+    print(f"{label}: {count} bestanden ({size / 1024**2:.2f} MiB aan bestandsdata).")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--report", type=Path, default=BASE / "modpod-voortgang-details.csv")
     ap.add_argument("--source", type=Path, default=Path("/Volumes/Music"))
     ap.add_argument("--ipod", type=Path, required=True)
+    ap.add_argument("--keep-replaced", action="store_true", help="bewaar ook vervangen audiobestanden")
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--include-upgrades", action="store_true", help="neem expliciet tijdelijke UPGRADE-vervangers mee")
     ap.add_argument("--prune", action="store_true", help="toon/verwijder audio buiten de selectielijst; alleen bij --apply werkelijk verwijderen")
@@ -174,6 +270,7 @@ def main():
             quality_counts = collections.Counter()
             quality_rows, quality_paths = [], set()
             quality_changed = 0
+            replacements = collections.defaultdict(set)
             if quality_schema and (not args.include_upgrades or not set(QUALITY_FIELDS) <= set(reader.fieldnames or [])):
                 raise ValueError("Gebruik --include-upgrades en een volledig kwaliteitsrapport.")
             positions = set()
@@ -215,7 +312,15 @@ def main():
                         if row["Oorspronkelijk audiopad"]:
                             if q != "LOSSLESS_FORMAT":
                                 raise ValueError("Ongeldige kwaliteitsvervanging.")
-                            safe_rel(row["Oorspronkelijk audiopad"])
+                            old = safe_rel(row["Oorspronkelijk audiopad"])
+                            new = safe_rel(row["Bibliotheek-pad"])
+                            verified = (old.suffix.lower() in {".mp3", ".opus", ".aac", ".ogg", ".m4a"}
+                                        and new.suffix.lower() == ".flac"
+                                        and row["Kwaliteitscodec"] == "flac (ffprobe)"
+                                        and row["Kwaliteitsreden"] in {
+                                            f"FLAC-codec + gedeelde {proof} + versie + speelduur binnen 2 s"
+                                            for proof in ("MusicBrainz Recording ID", "ISRC")})
+                            replacements[key(old)].add(new if verified else None)
                             quality_changed += 1
                     elif (status == "UPGRADE" and q != "VERSION_FIRST" or
                           status == "Geen betrouwbare match" and q):
@@ -232,6 +337,8 @@ def main():
             print("\n".join(str(p) for p in missing[:10]))
             raise ValueError(f"{len(missing)} bronbestanden ontbreken. Draai eerst een nieuw serverrapport.")
         # Verify output filenames before changing files.
+        generated = {ipod / "Playlists" / f"modPod - Upgrade{suffix} if available.m3u8"
+                     for suffix in ("", " quality")}
         playlist_names = {}
         for name in playlists:
             safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", name).strip(" .")
@@ -240,6 +347,7 @@ def main():
             target = f"Spotify - {safe}.m3u8"
             if key(target) in playlist_names.values():
                 raise ValueError(f"Dubbele playlistbestandsnaam: {target}")
+            generated.add(ipod / "Playlists" / target)
             playlist_names[name] = key(target)
     except (OSError, ValueError, TypeError, csv.Error) as exc:
         sys.exit(f"STOP: {exc}")
@@ -251,7 +359,7 @@ def main():
     requested = set(selected)
     for parent, stems in parents.items():
         for item in within(src, parent).iterdir():
-            if item.is_file() and item.suffix.lower() in SIDECARS:
+            if not item.name.startswith("._") and item.is_file() and item.suffix.lower() in SIDECARS:
                 if key(item.stem) in stems or item.name.casefold() in FOLDER_ART:
                     requested.add(parent / item.name)
     files = sorted(requested)
@@ -263,7 +371,7 @@ def main():
     selected_keys = {key(p.as_posix()) for p in selected}
     extras = []
     for p in dst.rglob("*"):
-        if p.is_file() and not p.is_symlink() and p.suffix.lower() in AUDIO:
+        if not p.name.startswith("._") and p.is_file() and not p.is_symlink() and p.suffix.lower() in AUDIO:
             rel = p.relative_to(dst)
             if key(rel.as_posix()) not in selected_keys:
                 if not p.resolve().is_relative_to(dst):
@@ -284,6 +392,8 @@ def main():
     preview = report.parent / "modpod-extra-audio.txt"
     atomic_write(preview, "\n".join(str(p) for p,n in extras) + "\n")
     print(f"Overzicht overtollige audio: {preview}")
+    if replacements and not args.keep_replaced and not args.apply:
+        cleanup(ipod, src, dst, extras, replacements, generated, False)
     if not args.apply:
         print(coverage_summary(playlists, totals, upgrades if upgrade_schema or args.include_upgrades else None))
         if quality_schema:
@@ -327,6 +437,9 @@ def main():
                 p.unlink()
         print(f"{len(extras)} overtollige audiobestanden op iPod verwijderd.")
         print("Niet-audiobestanden en handmatige playlists blijven staan; oude handmatige verwijzingen kunnen daardoor ontbreken.")
+    elif replacements and not args.keep_replaced:
+        cleanup(ipod, src, dst, extras, replacements, generated, True)
+        print("Overige audio blijft staan.")
     else:
         print("Bestaande overige audio is niet verwijderd.")
     print(coverage_summary(playlists, totals, upgrades if upgrade_schema or args.include_upgrades else None))
