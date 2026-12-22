@@ -105,9 +105,18 @@ UPGRADE_FIELDS = ["Playlist", "Volgorde", "Titel", "Artiest", "Album", "Status",
                   "Vervangende duur (s)", "Verschil duur (s)", "Aantal kandidaten", "Upgrade-reden"]
 
 
-def upgrade_csv(rows):
+QUALITY_FIELDS = ["Kwaliteitsstatus", "Kwaliteitsreden", "Oorspronkelijk audiopad", "Kwaliteitscodec"]
+
+
+def quality_summary(counts, paths, changed):
+    return (f"Kwaliteit (betrouwbare versie): {counts['LOSSLESS_FORMAT']} lossless-formaat | "
+            f"{counts['UPGRADE_QUALITY']} UPGRADE_QUALITY ({len(paths)} unieke audiopaden) | "
+            f"{counts['UNKNOWN']} onbekend | {changed} FLAC-vervangingen in dit rapport")
+
+
+def upgrade_csv(rows, fields=UPGRADE_FIELDS):
     buffer = io.StringIO(newline="")
-    writer = csv.DictWriter(buffer, fieldnames=UPGRADE_FIELDS, extrasaction="ignore")
+    writer = csv.DictWriter(buffer, fieldnames=fields, extrasaction="ignore")
     writer.writeheader()
     writer.writerows(rows)
     return buffer.getvalue()
@@ -161,6 +170,12 @@ def main():
             upgrade_rows = []
             upgrade_paths = set()
             upgrade_schema = "Upgrade-reden" in (reader.fieldnames or [])
+            quality_schema = "Kwaliteitsstatus" in (reader.fieldnames or [])
+            quality_counts = collections.Counter()
+            quality_rows, quality_paths = [], set()
+            quality_changed = 0
+            if quality_schema and (not args.include_upgrades or not set(QUALITY_FIELDS) <= set(reader.fieldnames or [])):
+                raise ValueError("Gebruik --include-upgrades en een volledig kwaliteitsrapport.")
             positions = set()
             for row in reader:
                 name = row["Playlist"]
@@ -188,6 +203,23 @@ def main():
                     playlists[name].append((position, safe_rel(row["Bibliotheek-pad"])))
                 elif row["Bibliotheek-pad"]:
                     raise ValueError("Niet-gematchte regel bevat een audiopad.")
+                if quality_schema:
+                    q = row["Kwaliteitsstatus"]
+                    if status == "OK":
+                        if q not in {"LOSSLESS_FORMAT", "UPGRADE_QUALITY", "UNKNOWN"}:
+                            raise ValueError("Ongeldige kwaliteitsstatus voor betrouwbare match.")
+                        quality_counts[q] += 1
+                        if q == "UPGRADE_QUALITY":
+                            quality_rows.append(row)
+                            quality_paths.add(safe_rel(row["Bibliotheek-pad"]))
+                        if row["Oorspronkelijk audiopad"]:
+                            if q != "LOSSLESS_FORMAT":
+                                raise ValueError("Ongeldige kwaliteitsvervanging.")
+                            safe_rel(row["Oorspronkelijk audiopad"])
+                            quality_changed += 1
+                    elif (status == "UPGRADE" and q != "VERSION_FIRST" or
+                          status == "Geen betrouwbare match" and q):
+                        raise ValueError("Versie moet vóór kwaliteit komen.")
                 if status != "OK":
                     unmatched.append(row)
         if len(playlists) != args.expected_playlists:
@@ -254,6 +286,8 @@ def main():
     print(f"Overzicht overtollige audio: {preview}")
     if not args.apply:
         print(coverage_summary(playlists, totals, upgrades if upgrade_schema or args.include_upgrades else None))
+        if quality_schema:
+            print(quality_summary(quality_counts, quality_paths, quality_changed))
         print("PROEFRUN: geen bestanden op iPod of server gewijzigd.")
         if args.prune:
             print("Met --apply --prune worden deze overtollige audiobestanden na succesvolle sync verwijderd.")
@@ -282,6 +316,10 @@ def main():
         lines = ["#EXTM3U"] + ["/Music/" + p.as_posix() for p in sorted(upgrade_paths)]
         atomic_write(upgrade_target, "\n".join(lines) + "\n")
         print(f"Upgrade if available: {len(upgrade_rows)} playlistregels, {len(upgrade_paths)} unieke audiopaden.")
+    quality_target = within(ipod, Path("Playlists") / "modPod - Upgrade quality if available.m3u8")
+    if quality_schema or quality_target.exists():
+        lines = ["#EXTM3U"] + ["/Music/" + p.as_posix() for p in sorted(quality_paths)]
+        atomic_write(quality_target, "\n".join(lines) + "\n")
     if args.prune:
         for rel, _ in extras:
             p = within(dst, rel)
@@ -292,6 +330,8 @@ def main():
     else:
         print("Bestaande overige audio is niet verwijderd.")
     print(coverage_summary(playlists, totals, upgrades if upgrade_schema or args.include_upgrades else None))
+    if quality_schema:
+        print(quality_summary(quality_counts, quality_paths, quality_changed))
     print(f"Unieke audiobestanden op iPod voor deze playlists: {len(selected)}")
     copied_audio = sum(rel in selected for rel, _ in pending)
     print(f"Gekopieerd/geactualiseerd: {copied_audio} audio, {len(pending) - copied_audio} cover/lyrics-bestanden.")
@@ -314,6 +354,16 @@ def main():
                 print(f"Upgrade-overzicht gewenste versus tijdelijke opname: {upgrade_report}")
             except OSError as exc:
                 print(f"LET OP: upgrade-overzicht niet geschreven: {exc}")
+    quality_report = report.parent / "modpod-upgrade-quality.csv"
+    if quality_schema or quality_report.exists():
+        if quality_report.resolve() == report.resolve():
+            print("LET OP: geen kwaliteits-CSV geschreven; naam valt samen met bronrapport.")
+        else:
+            try:
+                atomic_write(quality_report, upgrade_csv(quality_rows, UPGRADE_FIELDS + QUALITY_FIELDS))
+                print(f"Kwaliteit-upgrade-overzicht: {quality_report}")
+            except OSError as exc:
+                print(f"LET OP: kwaliteit-upgrade-overzicht niet geschreven: {exc}")
     print(f"KLAAR. {len(playlists)} Spotify-playlists bijgewerkt. Bron ongewijzigd.")
 
 if __name__ == "__main__":
