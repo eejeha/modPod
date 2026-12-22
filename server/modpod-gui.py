@@ -1,5 +1,9 @@
 """Local Windows dashboard. Python 3.12, standard library only."""
 import argparse
+import base64
+import getpass
+from contextlib import ExitStack
+from threading import Thread
 import secrets
 from modpod_actions import Queue
 from collections import defaultdict
@@ -316,10 +320,30 @@ $('refresh').onclick=refresh;refresh();setInterval(()=>{if(!document.hidden)refr
 
 
 class Handler(BaseHTTPRequestHandler):
+    def allowed(self):
+        if not getattr(self.server, "proxy", False):
+            self.origin = f"http://127.0.0.1:{self.server.server_port}"
+            if self.headers.get_all("Host") == [self.origin[7:]]:
+                return True
+        elif (self.client_address[0] == "192.168.1.10"
+              and self.headers.get_all("Host") == ["modpod.anna340.nl"]
+              and self.headers.get_all("X-Forwarded-Proto") == ["https"]):
+            self.origin = "https://modpod.anna340.nl"
+            if secrets.compare_digest(self.headers.get("Authorization", "").encode(), self.server.auth):
+                return True
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="modPod"')
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return False
+        self.send_error(403)
+        return False
+
     def do_POST(self):
-        host = f"127.0.0.1:{self.server.server_port}"
-        if (self.path != "/action" or self.headers.get("Host") != host
-                or self.headers.get("Origin") != "http://" + host
+        if not self.allowed():
+            return
+        if (self.path != "/action"
+                or self.headers.get_all("Origin") != [self.origin]
                 or self.headers.get("X-ModPod") != self.server.token
                 or self.headers.get_content_type() != "application/json"):
             return self.send_error(403)
@@ -379,8 +403,8 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
     def do_GET(self):
-        if self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
-            return self.send_error(403)
+        if not self.allowed():
+            return
         audio = re.fullmatch("/audio/(aac|mp3)/([A-Za-z0-9]{22})", self.path)
         if audio:
             return self.audio(*audio.groups())
@@ -412,11 +436,28 @@ if __name__ == "__main__":
     parser.add_argument("--root", type=Path, default=Path(r"D:\Music"))
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--npm", action="store_true", help="Extra listener voor modpod.anna340.nl via NPM")
     args = parser.parse_args()
-    with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
+    with ExitStack() as stack:
+        server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", args.port), Handler))
         server.root = args.root
         server.token = secrets.token_hex(32)
         server.queue = Queue(args.root, snapshot)
+        if args.npm:
+            password = getpass.getpass("Eigen modPod-wachtwoord voor deze sessie (min. 16 tekens): ")
+            if len(password) < 16 or not password.isascii() or not password.isprintable() or not password.strip():
+                parser.error("Gebruik minstens 16 afdrukbare ASCII-tekens.")
+            if password != getpass.getpass("Herhaal je modPod-wachtwoord: "):
+                parser.error("Wachtwoorden verschillen.")
+            remote = stack.enter_context(ThreadingHTTPServer(("192.168.1.7", server.server_port), Handler))
+            remote.proxy = True
+            remote.auth = b"Basic " + base64.b64encode(("ej:" + password).encode())
+            del password
+            remote.token = secrets.token_hex(32)
+            remote.root, remote.queue = server.root, server.queue
+            Thread(target=remote.serve_forever, daemon=True).start()
+            stack.callback(remote.shutdown)
+            print("https://modpod.anna340.nl via 192.168.1.10 | gebruiker ej")
         url = f"http://127.0.0.1:{server.server_port}/"
         print(f"modPod  {url}  |  Lokaal dashboard. Stop met Ctrl+C.", flush=True)
         if not args.no_browser:
