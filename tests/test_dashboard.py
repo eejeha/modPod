@@ -35,18 +35,19 @@ class DashboardTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = root = Path(tmp.name).resolve()
-        self.q = actions.Queue(root, gui.snapshot)
-        self.file = self.q.file(T)
-        self.file.parent.mkdir(parents=True)
-        self.file.write_bytes(b"0123456789")
+        legacy = root / "Data/M4A-Pilot-50"
+        file = legacy / T / "pilot.m4a"
+        file.parent.mkdir(parents=True)
+        file.write_bytes(b"0123456789")
         meta = ["LikeD", "1", "Track", "EJ", "Album"]
         write(root/"Sync/modpod-quality-details.csv", gui.FIELDS, meta+["Geen betrouwbare match", "", ""])
         write(root/"Data/MatchV2/Scheduled/modpod-v2-mb-comparison.csv",
               gui.FIELDS[:5]+["Override-key"], meta+["spotify:track:"+T])
-        write(self.q.folder/"controle.csv", gui.BATCH, [*TRACK,"Beluisteren | AAC 256.0 kbit/s | +0.0 s"])
-        self.planner = patch.object(actions.pilot, "plan", return_value=[TRACK])
-        self.planner.start()
-        self.addCleanup(self.planner.stop)
+        write(legacy/"controle.csv", gui.BATCH, [*TRACK,"Beluisteren | AAC 256.0 kbit/s | +0.0 s"])
+        write(root/"Playlists/liked.csv", ["Track URI", "Artist Name(s)", "Track Name", "Album Name", "Track Duration (ms)"],
+              ["spotify:track:"+T, "EJ", "Track", "Album", 100000])
+        self.q = actions.Queue(root, gui.snapshot)
+        self.file = self.q.file(T)
 
     def test_decisions(self):
         q = self.q
@@ -103,6 +104,107 @@ class DashboardTests(unittest.TestCase):
             q.action("reject",[T])
             q.run("retry",[],q.rows())
             fetch.assert_called_once()
+
+    def more_tracks(self, n=65):
+        ids = [str(i).zfill(22) for i in range(n)]
+        all_rows = [
+            (["Liked", "1", "Track", "EJ", "Album"], T, "Geen betrouwbare match"),
+            (["Mix", "1", "Track", "EJ", "Album"], T, "UPGRADE"),
+        ]
+        for i, t in enumerate(ids, 2):
+            all_rows.append((["Liked", str(i), "Track "+str(i), "EJ", "Album"], t,
+                             "UPGRADE" if i % 2 else "Geen betrouwbare match"))
+        for rel, fields, row_fn in [
+            ("Sync/modpod-quality-details.csv", gui.FIELDS, lambda m,t,status: m+[status, "", ""]),
+            ("Data/MatchV2/Scheduled/modpod-v2-mb-comparison.csv",gui.FIELDS[:5]+["Override-key"],lambda m,t,status: m+["spotify:track:"+t]),
+            ("Playlists/liked.csv", ["Track URI", "Artist Name(s)", "Track Name", "Album Name", "Track Duration (ms)"],lambda m,t,status:["spotify:track:"+t,m[3],m[2],m[4],100000]),
+        ]:
+            with (self.root/rel).open("w",encoding="utf-8-sig",newline="") as f:
+                w=csv.writer(f)
+                w.writerow(fields)
+                for m,t,status in all_rows:
+                    w.writerow(row_fn(m,t,status))
+        return ids
+
+    def test_no_pilot_limit_and_persistence(self):
+        q = self.q
+        ids = self.more_tracks()
+        rows, choices = q.current()
+        self.assertEqual(len(choices),66)
+        self.assertEqual(choices[T]["missing"],1)
+        self.assertEqual(choices[T]["temporary"],1)
+        self.assertEqual(set(choices[T]["playlists"]),{"Liked","Mix"})
+        q.action("enqueue",ids+[T])
+        self.assertEqual(len(q.rows()),66)
+        self.assertEqual(q.rows()[T]["Controle"],"Beluisteren | AAC 256.0 kbit/s | +0.0 s")
+        self.assertTrue(all(q.rows()[t]["Controle"]==actions.WAITING for t in ids))
+        self.assertEqual(actions.Queue(self.root, gui.snapshot).rows().keys(),q.rows().keys())
+        # Repeated adds never replace existing results or decisions.
+        q.action("reject",[T])
+        q.action("enqueue",[T])
+        self.assertEqual(q.rows()[T]["decision"],"rejected")
+        self.assertEqual(q.file(T),self.file)
+        self.assertTrue(q.file(T).is_file())
+        self.assertFalse((q.folder/T/"pilot.m4a").exists())
+
+    def test_migration_of_approval(self):
+        q = self.q
+        q.path.unlink()
+        (q.legacy_folder/"dashboard.json").write_text(json.dumps({T:{"decision":"approved","checksum":actions.digest(self.file)}}))
+        migrated = actions.Queue(self.root, gui.snapshot)
+        self.assertEqual(migrated.rows()[T]["decision"],"approved")
+        # No longer dependent on the old CSV or the old decision file.
+        (q.legacy_folder/"controle.csv").unlink()
+        (q.legacy_folder/"dashboard.json").unlink()
+        restored = actions.Queue(self.root, gui.snapshot)
+        self.assertEqual(restored.rows()[T]["decision"],"approved")
+        self.assertEqual(restored.file(T),self.file)
+
+    def test_resume_explicit_selection_and_pause(self):
+        q = self.q
+        ids = self.more_tracks(3)
+        q.action("enqueue",ids)
+        exe=self.root/"Tools/spotdl/Scripts/spotdl.exe"
+        exe.parent.mkdir(parents=True)
+        exe.touch()
+        def downloaded(*args):
+            q.stop.set()
+            return "Beluisteren | AAC 256.0 kbit/s"
+        with patch.object(actions.pilot,"modpod_profile"),patch.object(actions.shutil,"which",return_value=True), \
+                patch.object(actions.pilot,"fetch_aac",side_effect=downloaded) as fetch:
+            q.run("resume",ids[:2],q.rows())
+            fetch.assert_called_once()
+            self.assertEqual(fetch.call_args.args[1],ids[0])
+            self.assertEqual(q.rows()[ids[1]]["Controle"],actions.WAITING)
+            self.assertEqual(q.rows()[ids[2]]["Controle"],actions.WAITING)
+            self.assertTrue(q.rows()[T]["Controle"].startswith("Beluisteren"))
+
+    def test_fail_closed_on_stale_snapshot_and_reliable_id(self):
+        q = self.q
+        ids = self.more_tracks(2)
+        path=self.root/"Sync/modpod-quality-details.csv"
+        text=path.read_text(encoding="utf-8-sig")
+        path.write_text(text.replace("Mix,1,Track,EJ,Album,UPGRADE","Mix,1,Track,EJ,Album,OK"),encoding="utf-8-sig")
+        self.assertNotIn(T,q.current()[1])
+        with self.assertRaises(ValueError):
+            q.action("enqueue",[T])
+        path.write_text(text.replace("Mix,1,Track,EJ,Album","Mix,1,Other,EJ,Album"),encoding="utf-8-sig")
+        self.assertFalse(q.current()[1])
+        with self.assertRaises(ValueError):
+            q.action("enqueue",[ids[0]])
+
+    def test_bulk_decisions_are_all_or_nothing(self):
+        q=self.q
+        ids=self.more_tracks(1)
+        q.action("enqueue",ids)
+        with self.assertRaises(ValueError):
+            q.action("approve",[T,*ids])
+        self.assertFalse(q.rows()[T]["decision"])
+        q.action("reject",[T,*ids])
+        self.assertTrue(all(q.rows()[t]["decision"]=="rejected" for t in [T,*ids]))
+        self.assertTrue(self.file.is_file())
+        q.action("reset",[T,*ids])
+        self.assertTrue(all(not q.rows()[t]["decision"] for t in [T,*ids]))
 
     def test_http(self):
         server=gui.ThreadingHTTPServer(("127.0.0.1",0),gui.Handler)

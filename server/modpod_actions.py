@@ -1,4 +1,4 @@
-"""Local Premium queue. Never modifies the CLI manifests or Sockseek intake."""
+"""Persistent production download queue. Preserves legacy pilot audio and decisions."""
 import hashlib
 import importlib.util
 import json
@@ -16,8 +16,62 @@ spec = importlib.util.spec_from_file_location("pilot", Path(__file__).with_name(
 pilot = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pilot)
 ID = re.compile("[a-zA-Z0-9]{22}")
-PREMIUM = "Premium · 50"
+PREMIUM = "Wachtrij"
+WAITING = "Wacht op download"
+MAX_SELECTION = 5000
 KEY = "Spotify-ID"
+
+
+def download_catalog(root, matched):
+    """Eligible Spotify IDs in the published snapshot, with duration from exports."""
+    candidates = {}
+    for uri, refs in matched.items():
+        match = re.fullmatch(r"spotify:track:([a-zA-Z0-9]{22})", uri)
+        if not match or any(r["Status"] == "OK" for r in refs):
+            continue
+        keys = {pilot.meta(r["Artiest"], r["Titel"], r["Album"]) for r in refs}
+        if len(keys) != 1:
+            continue
+        key, = keys
+        if not all(key):
+            continue
+        first = refs[0]
+        candidates[uri] = (key, first, refs)
+    durations = {}
+    for path in (root / "Playlists").glob("*.csv"):
+        if path.name.startswith(".") or path.name.casefold().startswith("modpod-"):
+            continue
+        for row in pilot.rows(path):
+            uri = row.get("Track URI")
+            if uri not in candidates:
+                continue
+            key, _, _ = candidates[uri]
+            actual = pilot.meta(row["Artist Name(s)"], row["Track Name"], row["Album Name"])
+            if key != actual:
+                # Any inconsistent export metadata for this ID disqualifies it.
+                durations.setdefault(uri, set()).add(None)
+                continue
+            value = row.get("Track Duration (ms)") or row.get("Duration (ms)")
+            try:
+                duration = int(value)
+                if duration <= 0:
+                    raise ValueError
+            except (TypeError, ValueError):
+                duration = None
+            durations.setdefault(uri, set()).add(duration)
+    result = {}
+    for uri, (key, first, refs) in candidates.items():
+        times = durations.get(uri, set())
+        if len(times) != 1 or None in times:
+            continue
+        track = uri.rsplit(":", 1)[1]
+        result[track] = {KEY: track, "Artiest": first["Artiest"], "Titel": first["Titel"],
+                         "Album": first["Album"], "Duur": str(next(iter(times)) / 1000),
+                         "Regels": str(len(refs)), "Controle": WAITING,
+                         "missing": sum(r["Status"] == "Geen betrouwbare match" for r in refs),
+                         "temporary": sum(r["Status"] == "UPGRADE" for r in refs),
+                         "playlists": sorted({r["Playlist"] for r in refs})}
+    return result
 
 
 def digest(path):
@@ -89,26 +143,66 @@ def trigger():
 class Queue:
     def __init__(self, root, snapshot):
         self.root, self.snapshot = root.resolve(), snapshot
-        self.folder = self.root / "Data/M4A-Pilot-50"
-        self.path = self.folder / "dashboard.json"
+        self.legacy_folder = self.root / "Data/M4A-Pilot-50"
+        self.folder = self.root / "Data/Downloads"
+        self.path = self.folder / "queue.json"
         self.lock = threading.RLock()
         self.stop = threading.Event()
-        self.state = json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else {}
+        previous = self.legacy_folder / "dashboard.json"
+        source = self.path if self.path.exists() else previous
+        self.state = json.loads(source.read_text(encoding="utf-8")) if source.exists() else {}
+        if not isinstance(self.state, dict) or any(
+                not ID.fullmatch(track) or not isinstance(info, dict)
+                for track, info in self.state.items()):
+            raise ValueError("Ongeldig opgeslagen wachtrijbestand")
         self.job = dict(busy=False, text="", done=0, total=0)
+        if not self.path.exists():
+            history = {}
+            fields = ("Artiest", "Titel", KEY, "Duur", "Regels", "Controle")
+            for name in ("test.csv", "controle.csv"):
+                path = self.legacy_folder / name
+                if not path.is_file():
+                    continue
+                for row in pilot.rows(path):
+                    track = row.get(KEY) or ""
+                    if ID.fullmatch(track) and all(row.get(k) for k in fields):
+                        history[track] = {k: row[k] for k in fields}
+            for track, row in history.items():
+                self.state.setdefault(track, {}).setdefault("row", row)
+            if self.state:
+                self.save_many({})
 
-    def save(self, track, **updates):
+
+    def save_many(self, updates):
         with self.lock:
-            self.state.setdefault(track, {}).update(updates)
+            state = {track: dict(info) for track, info in self.state.items()}
+            for track, info in updates.items():
+                state.setdefault(track, {}).update(info)
             self.folder.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile("w", dir=self.folder, encoding="utf-8", delete=False) as out:
-                json.dump(self.state, out, ensure_ascii=False)
-            os.replace(out.name, self.path)
+                json.dump(state, out, ensure_ascii=False)
+                temp = Path(out.name)
+            try:
+                os.replace(temp, self.path)
+            finally:
+                temp.unlink(missing_ok=True)
+            self.state = state
+
+    def save(self, track, **updates):
+        self.save_many({track: updates})
 
     def file(self, track, kind="aac"):
         if not ID.fullmatch(track):
             raise ValueError("Ongeldig nummer")
-        p = (self.folder / track / "pilot.m4a" if kind == "aac" else
-             self.root / "Data/MP3-Pilot" / track / "pilot.mp3")
+        if kind == "aac":
+            p = self.folder / track / "pilot.m4a"
+            legacy = self.legacy_folder / track / "pilot.m4a"
+            if not p.exists() and legacy.is_file():
+                p = legacy
+        elif kind == "mp3":
+            p = self.root / "Data/MP3-Pilot" / track / "pilot.mp3"
+        else:
+            raise ValueError("Ongeldig audioformaat")
         if p.resolve() != p:
             raise ValueError("Onverwachte mapkoppeling")
         return p
@@ -144,12 +238,18 @@ class Queue:
                                  verified=info.get("verified", ""))
             data["job"] = self.job.copy()
 
-    def rows(self):
+    def current(self):
         data = self.snapshot(self.root, self)
-        return {r[KEY]: r for b in data["batches"] if b["name"] == PREMIUM for r in b["rows"]}
+        rows = {r[KEY]: r for b in data["batches"] if b["name"] == PREMIUM for r in b["rows"]}
+        return rows, data.get("choices", {})
+
+    def rows(self):
+        return self.current()[0]
 
     def action(self, action, ids):
-        if not isinstance(ids, list) or len(ids) > 50 or any(not isinstance(t, str) or not ID.fullmatch(t) for t in ids):
+        if (not isinstance(ids, list) or len(ids) > MAX_SELECTION
+                or any(not isinstance(t, str) or not ID.fullmatch(t) for t in ids)
+                or len(set(ids)) != len(ids)):
             raise ValueError("Ongeldige selectie")
         with self.lock:
             if action == "pause":
@@ -157,29 +257,41 @@ class Queue:
                 return
             if self.job["busy"]:
                 raise ValueError("Er loopt al een opdracht")
-            rows = self.rows()
-            if any(t not in rows for t in ids) or len(set(ids)) != len(ids):
+            rows, choices = self.current()
+            if action == "enqueue":
+                if not ids or any(t not in choices for t in ids):
+                    raise ValueError("Selectie niet meer beschikbaar. Vernieuw het playlistrapport.")
+                updates = {t: {"row": choices[t].copy(), "decision": "", "issue": ""}
+                           for t in ids if t not in rows}
+                if updates:
+                    self.save_many(updates)
+                self.job.update(text=f"{len(updates)} nummers toegevoegd · {len(ids)-len(updates)} stonden al in de wachtrij",
+                                done=0, total=0)
+                return
+            if any(t not in rows for t in ids):
                 raise ValueError("Selectie gewijzigd. Vernieuw het overzicht.")
             if action in ("approve", "reject", "reset"):
-                if len(ids) != 1:
-                    raise ValueError("Kies één nummer")
-                t, = ids
-                r = rows[t]
-                if r.get("verified"):
-                    raise ValueError("Reeds geïmporteerd")
-                checksum = ""
-                if action == "approve":
-                    if (not r.get("audio") or not r["Controle"].startswith("Beluisteren")
-                            or not r.get("total") or r["exact"]):
-                        raise ValueError("Geen ongekoppeld nummer binnen de kwaliteitsgrenzen")
-                    checksum = digest(self.file(t))
-                self.save(t, decision={"approve":"approved","reject":"rejected","reset":""}[action],
-                          checksum=checksum, issue="")
+                if not ids:
+                    raise ValueError("Selecteer nummers")
+                updates = {}
+                for t in ids:
+                    r = rows[t]
+                    if r.get("verified"):
+                        raise ValueError("Selectie bevat een reeds geïmporteerd nummer")
+                    checksum = ""
+                    if action == "approve":
+                        if (t not in choices or not r.get("audio") or not r["Controle"].startswith("Beluisteren")
+                                or not r.get("total") or r["exact"] or r.get("decision") == "rejected"):
+                            raise ValueError("Selectie bevat een nummer dat nog niet kan worden goedgekeurd")
+                        checksum = digest(self.file(t))
+                    updates[t] = dict(decision={"approve":"approved","reject":"rejected","reset":""}[action],
+                                      checksum=checksum, issue="")
+                self.save_many(updates)
                 return
             if action not in ("resume", "retry", "import", "report"):
                 raise ValueError("Onbekende actie")
-            if action == "import" and (not ids or any(rows[t].get("decision") != "approved" for t in ids)):
-                raise ValueError("Kies goedgekeurde nummers")
+            if action == "import" and (not ids or any(t not in choices or rows[t].get("decision") != "approved" for t in ids)):
+                raise ValueError("Kies goedgekeurde, nog ontbrekende nummers")
             self.stop.clear()
             self.job = dict(busy=True, text="Voorbereiden…", done=0, total=0)
             threading.Thread(target=self.worker, args=(action, ids, rows), daemon=False).start()
@@ -202,7 +314,8 @@ class Queue:
                 raise
             return "Rapporttaak gestart. Het dashboard ververst automatisch."
         importing = action == "import"
-        choices = {x[2]: x for x in pilot.plan(self.root, extended=True)}
+        current_rows, choices = self.current()
+        rows = current_rows
         if importing:
             work = ids
         else:
@@ -210,29 +323,26 @@ class Queue:
             if not exe.is_file() or not shutil.which("ffprobe"):
                 raise ValueError("spotDL of ffprobe ontbreekt")
             profile = pilot.modpod_profile()
-            if action == "resume":
-                original = self.root / "Data/MP3-Pilot-50"
-                original.mkdir(exist_ok=True, parents=True)
-                work = [x[2] for x in pilot.next_batch(self.root, original, True) if x[2] not in rows]
-            else:
-                work = [t for t in (ids or list(rows)) if t in choices and not rows[t].get("audio")]
-            work = [t for t in work if t in choices and not rows.get(t, {}).get("decision")]
+            work = [t for t in (ids or list(rows)) if t in choices and t in rows
+                    and not rows[t].get("decision") and not rows[t].get("verified")
+                    and (rows[t]["Controle"] == WAITING if action == "resume" else
+                         rows[t]["Controle"] != WAITING and not rows[t].get("audio"))]
         if not work:
-            return "Geen nieuwe kandidaten. Gebruik Opnieuw voor eerdere downloadfouten."
+            return "Geen passende nummers in deze selectie. Voeg nummers toe of kies een andere status."
         start = time.monotonic()
         success = 0
         self.job["total"] = len(work)
         for i, t in enumerate(work):
             if self.stop.is_set():
                 break
-            self.job["text"] = ("Importeren · " if importing else "Downloaden · ") + (rows[t]["Titel"] if importing else choices[t][1])
+            self.job["text"] = ("Importeren · " if importing else "Downloaden · ") + (rows[t]["Titel"] if importing else choices[t]["Titel"])
             file = self.file(t)
             if importing:
                 r = rows[t]
                 try:
                     if t not in choices or not r.get("total") or r.get("exact"):
                         raise ValueError("Controleer het actuele playlistrapport")
-                    artist, title, _, seconds, _ = choices[t]
+                    artist, title, seconds = choices[t]["Artiest"], choices[t]["Titel"], float(choices[t]["Duur"])
                     if (compact(artist), compact(title), seconds) != (compact(r["Artiest"]), compact(r["Titel"]), float(r["Duur"])):
                         raise ValueError("Metadata gewijzigd. Controleer de selectie.")
                     checksum = self.state[t]["checksum"]
@@ -244,13 +354,13 @@ class Queue:
                 except (KeyError, ValueError, OSError, subprocess.SubprocessError) as e:
                     self.save(t, issue=str(e) if isinstance(e, ValueError) else f"Import niet bevestigd ({type(e).__name__})")
             else:
-                artist, title, _, seconds, n = choices[t]
+                choice = choices[t]
+                seconds = float(choice["Duur"])
                 try:
-                    status = pilot.fetch_aac(self.folder, t, seconds, exe, profile)
+                    status = pilot.measure_aac(file, seconds) if file.is_file() else pilot.fetch_aac(self.folder, t, seconds, exe, profile)
                 except (OSError, KeyError, ValueError, subprocess.SubprocessError) as e:
                     status = "Downloadfout · " + type(e).__name__
-                self.save(t, row={"Artiest":artist, "Titel":title, KEY:t, "Duur":str(seconds),
-                                  "Regels":str(n), "Controle":status})
+                self.save(t, row={**choice, "Controle":status})
                 success += int(status.startswith("Beluisteren"))
             elapsed = time.monotonic() - start
             self.job.update(done=i+1, eta=round(elapsed*(len(work)-i-1)/(i+1)), speed=round((i+1)*60/max(.1,elapsed),1))

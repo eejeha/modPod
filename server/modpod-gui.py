@@ -5,7 +5,7 @@ import getpass
 from contextlib import ExitStack
 from threading import Thread
 import secrets
-from modpod_actions import Queue
+from modpod_actions import Queue, download_catalog, PREMIUM
 from collections import defaultdict
 import re
 import unicodedata
@@ -72,6 +72,7 @@ def norm(text):
 def annotate(root, data):
     """Match by Spotify ID only when report position and metadata agree."""
     matched = defaultdict(list)
+    data["selection_ready"] = False
     index = {position(row): row for row in data["rows"]}
     path = root / "Data/MatchV2/Scheduled/modpod-v2-mb-comparison.csv"
     try:
@@ -83,12 +84,23 @@ def annotate(root, data):
                 if any(norm(ref[k]) != norm(row[k]) for k in ("Titel", "Artiest", "Album")):
                     raise ValueError("Afwijkende metadata")
                 matched[ref["Override-key"]].append(row)
-        if index:
+        if index or not data["rows"]:
             raise ValueError("Onvolledig rapport")
+        data["selection_ready"] = True
     except (OSError, KeyError, TypeError, ValueError, AttributeError, csv.Error):
         matched.clear()
         if data["batches"]:
             data["errors"].append("Spotify-ID’s nog niet gekoppeld. Controleer of beide rapporten uit dezelfde scan komen.")
+    for uri, refs in matched.items():
+        if re.fullmatch(r"spotify:track:[A-Za-z0-9]{22}", uri):
+            for row in refs:
+                row["Spotify-ID"] = uri.rsplit(":", 1)[1]
+    try:
+        data["choices"] = download_catalog(root, matched)
+    except (OSError, KeyError, TypeError, ValueError, csv.Error):
+        data["choices"] = {}
+        data["selection_ready"] = False
+        data["errors"].append("Downloadselectie tijdelijk niet beschikbaar: controleer Spotify-exports.")
     for batch in data["batches"]:
         for item in batch["rows"]:
             track = item["Spotify-ID"]
@@ -96,7 +108,7 @@ def annotate(root, data):
             if not re.fullmatch("[a-zA-Z0-9]{22}", track):
                 item["inbox"] = "ID onbekend"
                 continue
-            if batch["name"] == "MP3 · 10":
+            if batch["name"] == "MP3 · historie":
                 receipt = root / "Data/MP3-Pilot" / track / "aangeboden.txt"
                 incoming = root / "Incoming"
                 try:
@@ -123,15 +135,14 @@ def snapshot(root, queue=None):
         data["rows"], data["stamp"] = read(root / "Sync/modpod-quality-details.csv", FIELDS)
     except (OSError, ValueError, csv.Error) as e:
         data["errors"].append(f"Kwaliteitsrapport niet beschikbaar. {e}")
-    for title, name in [("Premium · 50", "M4A-Pilot-50/controle.csv"),
-                        ("Premium · test", "M4A-Pilot-50/test.csv"), ("MP3 · 10", "MP3-Pilot/controle.csv")]:
-        try:
-            rows, stamp = read(root / "Data" / name, BATCH)
-            data["batches"].append(dict(name=title, rows=rows, stamp=stamp))
-        except FileNotFoundError:
-            continue
-        except (OSError, ValueError, csv.Error):
-            data["errors"].append(f"{title} wordt bijgewerkt of is onleesbaar.")
+    data["batches"].append(dict(name=PREMIUM, rows=[], stamp=""))
+    try:
+        rows, stamp = read(root / "Data/MP3-Pilot/controle.csv", BATCH)
+        data["batches"].append(dict(name="MP3 · historie", rows=rows, stamp=stamp))
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, csv.Error):
+        data["errors"].append("MP3-historie onleesbaar.")
     if queue:
         queue.decorate(data)
     annotate(root, data)
@@ -139,7 +150,7 @@ def snapshot(root, queue=None):
 
 
 PAGE = r"""<!doctype html><html lang="nl"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>modPod · Muziekserver 2.0</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>modPod · Muziekserver 3.0</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#101315;color:#f4f6f7;font:15px/1.45 'Segoe UI',Arial,sans-serif;--mint:#79efc6;--yellow:#ffc576;--dim:#a4aeb5;--line:#303639}
 main,header{width:min(1210px,94%);margin:auto}header,.row,nav,.stats,.key{display:flex;align-items:center;gap:14px}header{height:80px;border-bottom:1px solid var(--line)}b.logo{font-size:25px;letter-spacing:-1px}svg{vertical-align:middle}.right{margin-left:auto}
@@ -149,22 +160,82 @@ h1,h2,p{margin:0}h1{font-size:clamp(44px,5vw,68px);letter-spacing:-3px;line-heig
 nav{gap:4px;overflow:auto;border-bottom:1px solid var(--line);margin-bottom:20px}nav button{white-space:nowrap;background:none;border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--dim);padding:12px 15px}nav .on{color:var(--mint);border-color:currentColor}#tools{margin:16px 0;flex-wrap:wrap;gap:8px}.table{overflow:auto;border:1px solid var(--line);border-radius:14px}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:13px 17px;border-bottom:1px solid #2a3033}th{font-size:12px;font-weight:500;letter-spacing:.4px;background:#1f2427;color:#c0c9cd}td{background:#171b1e}tr:last-child td{border-bottom:0}.click{cursor:pointer}.click:hover td{background:#222a2c}td small{display:block;max-width:460px;overflow-wrap:anywhere}td strong{font-weight:550}.pill{font-size:12px;border-radius:6px;padding:4px 8px;background:#272f32;white-space:nowrap}.pct{min-width:170px}.pct .bar{margin-top:5px;height:6px}.link{padding:0;border:0;background:none;text-align:left}.link:hover{color:var(--mint)}#foot{margin:18px 0 42px;justify-content:center}#note{margin-bottom:12px}#error{white-space:pre-line}#error:not(:empty){padding-top:18px}
 @media(max-width:800px){.hero{grid-template-columns:1fr}.card{padding:18px}header .dim,.hide{display:none}.stats small{font-size:11px}td,th{padding:11px}#tools .right{margin:0}.hero{gap:10px;margin:15px 0}.row{flex-wrap:wrap}nav button{padding:12px 10px}}
 [hidden]{display:none!important}#commands,#work,#player{flex-wrap:wrap;gap:8px;margin:12px 0;padding:14px;background:#1b2224;border:1px solid var(--line);border-radius:12px}#commands button,#commands select,.acts button,#work button{padding:7px 10px;font-size:13px}.acts{display:flex;flex-wrap:wrap;gap:5px;min-width:122px}.acts small{width:100%}button:disabled{opacity:.45;cursor:default}#import{background:var(--mint);color:#11251f;font-weight:600}#player{position:sticky;bottom:10px;z-index:2;box-shadow:0 6px 25px #0009}audio{height:39px;flex:1;min-width:215px}#song{max-width:48%}progress{accent-color:var(--mint)}#commands small{width:100%}
+#selection{margin:12px 0;padding:13px 15px;flex-wrap:wrap;border:1px solid var(--line);border-radius:12px;background:#1b2224;gap:8px}#selection button{padding:7px 10px;font-size:13px}#enqueue{background:var(--mint);color:#11251f;font-weight:600}.selector{width:44px;min-width:44px;text-align:center;padding:8px 10px}.selector input{width:17px;height:17px;accent-color:var(--mint);cursor:pointer;vertical-align:middle}.selector input:disabled{opacity:.35;cursor:default}.selected-row td{background:#23312e}#selcount{font-weight:600}#queuestats{margin-left:auto}#selection .dim{font-size:12px}
 </style>
-<header><svg width="35" height="35" viewBox="0 0 36 36"><rect width="36" height="36" rx="10" fill="#79efc6"/><path d="M7 16v4m5-9v14m6-19v24m6-19v14m5-9v4" stroke="#101c19" stroke-width="3" stroke-linecap="round"/></svg><b class="logo">modPod</b><span class="dim">Muziekserver 2.0</span><small class="right" id="stamp"></small><button id="refresh">↻ Vernieuwen</button></header>
+<header><svg width="35" height="35" viewBox="0 0 36 36"><rect width="36" height="36" rx="10" fill="#79efc6"/><path d="M7 16v4m5-9v14m6-19v24m6-19v14m5-9v4" stroke="#101c19" stroke-width="3" stroke-linecap="round"/></svg><b class="logo">modPod</b><span class="dim">Muziekserver 3.0</span><small class="right" id="stamp"></small><button id="refresh">↻ Vernieuwen</button></header>
 <main><div id="error" role="status"></div><div class="hero"><section class="card lead" id="hero"></section>
 <section class="card"><div class="row"><h2>Serverstatus</h2><small class="right">Windows</small></div><div id="jobs">Taken ophalen…</div></section></div>
-<nav id="tabs"></nav><div id="tools" class="row"></div><div id="commands" class="row" hidden><button id="resume">↓ Start / hervat</button><button id="retry">Opnieuw bij fouten</button><button id="import">Importeer goedgekeurd</button><button id="report">Rapport starten</button><select class="right" id="mode" aria-label="Wachtrij"><option value="0">Alle nummers</option><option value="1">Te beluisteren</option><option value="2">Controle nodig</option><option value="3">Mislukt</option><option value="4">Goedgekeurd</option><option value="5">Geïmporteerd</option><option value="6">Afgewezen</option></select><small>Vaste selectie van 50 · minimaal 220 kbit/s · maximaal 2 s verschil. Afwijzen bewaart het bestand. Pauzeren stopt na het huidige nummer.</small></div>
+<nav id="tabs"></nav><div id="tools" class="row"></div><div id="commands" class="row" hidden><button id="resume">Start / hervat</button><button id="retry">Opnieuw bij fouten</button><button id="import">Importeer goedgekeurd</button><button id="report">Rapport starten</button><select class="right" id="mode" aria-label="Wachtrij"><option value="0">Alle nummers</option><option value="7">Wacht op download</option><option value="1">Te beluisteren</option><option value="2">Controle nodig</option><option value="3">Mislukt</option><option value="4">Goedgekeurd</option><option value="5">Geïmporteerd</option><option value="6">Afgewezen</option></select><small>Premium AAC · minimaal 220 kbit/s · maximaal 2 s verschil. Afwijzen bewaart het bestand. Pauzeren stopt na het huidige nummer.</small></div>
+<div id="selection" class="row" hidden><span id="selcount">0 geselecteerd</span><button id="selectpage">Selecteer pagina</button><button id="selectfilter">Selecteer filter</button><button id="clearsel">Wis selectie</button><button id="enqueue">Zet in wachtrij</button><button id="viewqueue">Naar downloads</button><button id="approveMany">Goedkeuren</button><button id="rejectMany">Afwijzen</button><button id="resetMany">Herstellen</button><span class="dim" id="queuestats"></span></div>
 <div class="row" id="work" role="status" hidden><span id="message"></span><progress id="meter" class="right"></progress><button id="pause">Pauzeren</button></div><div id="note" class="dim"></div><div id="table" class="table"></div><div class="row" id="foot"></div><div class="row" hidden id="player"><strong id="song"></strong><audio controls id="audio"></audio><button id="close">Sluiten</button></div></main>
 <script>
 const $=id=>document.getElementById(id), esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'), num=n=>n.toLocaleString('nl-NL'), pct=(a,n)=>n?(100*a/n).toFixed(1).replace('.',',')+'%':'—'
 const count=(r,f)=>r.filter(f).length, ok=r=>r.Status==='OK', temp=r=>r.Status==='UPGRADE', missing=r=>r.Status==='Geen betrouwbare match', low=r=>r.Kwaliteitsstatus==='UPGRADE_QUALITY', loss=r=>r.Kwaliteitsstatus==='LOSSLESS_FORMAT', changed=r=>!!r['Oorspronkelijk audiopad']
-const labels=['Playlists','Nummers','Ontbrekend','Upgrades','Proefbatches','Audioformaten']
+const labels=['Playlists','Nummers','Ontbrekend','Upgrades','Downloads','Audioformaten']
 let data={rows:[],batches:[]}, groups, tab=0, list='', query='', page=0, batch='', filter=0, sort=0
 let mode=0,job={},activeRows=[],pending=false
-const premium='Premium · 50'
-const ready=r=>r.audio&&r.Controle.startsWith('Beluisteren')&&r.total&&!r.exact&&!r.verified
+const premium='Wachtrij',waiting=r=>r.Controle==='Wacht op download'
+const choice=id=>data.choices?.[id]
+const queueRows=()=>data.batches.find(b=>b.name===premium)?.rows||[]
+let selectSource=new Set(),selectQueue=new Set(),visibleRows=[],filteredRows=[]
+const inQueue=id=>queuedIds.has(id)
+let queuedIds=new Set()
+const sourceTab=()=>tab===1||tab===2||tab===3
+const queueTab=()=>tab===4&&batch===premium
+const pickId=r=>r['Spotify-ID']
+const selectable=r=>!!pickId(r)&&(queueTab()?!r.verified:sourceTab()&&!!choice(pickId(r))&&!inQueue(pickId(r)))
+const selectedSet=()=>queueTab()?selectQueue:selectSource
+const pickedRows=()=>activeRows.filter(r=>selectQueue.has(pickId(r)))
+const scope=()=>selectQueue.size?pickedRows():activeRows
+const toApprove=r=>ready(r)&&!r.decision
+const toReject=r=>!r.verified&&r.decision!=='rejected'
+const toReset=r=>!r.verified&&!!r.decision
+function ids(rows,predicate){return [...new Set(rows.filter(predicate).map(pickId))]}
+function selectedDisplay(){
+ const show=sourceTab()||queueTab()
+ $('selection').hidden=!show
+ if(!show)return
+ const selected=selectedSet(),source=sourceTab()
+ $('selcount').textContent=num(selected.size)+' unieke nummers geselecteerd'
+ $('selectpage').disabled=!visibleRows.some(selectable)
+ $('selectfilter').disabled=!filteredRows.some(selectable)
+ $('clearsel').disabled=!selected.size
+ for(let id of ['enqueue','viewqueue'])$(id).hidden=!source
+ for(let id of ['approveMany','rejectMany','resetMany'])$(id).hidden=source
+ if(source){
+    $('enqueue').textContent='Zet '+num(selected.size)+' in wachtrij'
+    $('enqueue').disabled=!selected.size||job.busy||!data.selection_ready
+    const choices=[...selected].map(choice).filter(Boolean)
+    const impact=choices.reduce((a,r)=>a+r.missing,0),temp=choices.reduce((a,r)=>a+r.temporary,0)
+    $('queuestats').textContent=num(impact)+' ontbrekende · '+num(temp)+' tijdelijke playlistregels'
+ }else{
+    for(let [id,label,fn] of [['approveMany','Goedkeuren',toApprove],['rejectMany','Afwijzen',toReject],['resetMany','Herstellen',toReset]]){
+     const n=pickedRows().filter(fn).length
+     $(id).textContent=label+' ('+n+')';$(id).disabled=!n||job.busy
+    }
+    $('queuestats').textContent=selectQueue.size?'Acties gelden voor selectie, ook buiten filter.':'Selecteer nummers om acties te beperken.'
+ }
+}
+function selectRows(rows){
+ const set=selectedSet()
+ for(let id of ids(rows,selectable))set.add(id)
+ render()
+}
+$('selectpage').onclick=()=>selectRows(visibleRows)
+$('selectfilter').onclick=()=>selectRows(filteredRows)
+$('clearsel').onclick=()=>{selectedSet().clear();render()}
+$('enqueue').onclick=()=>send('enqueue',[...selectSource])
+$('viewqueue').onclick=()=>{batch=premium;go(4)}
+for(let [id,action,fn] of [['approveMany','approve',toApprove],['rejectMany','reject',toReject],['resetMany','reset',toReset]])$(id).onclick=()=>send(action,ids(pickedRows(),fn))
+function checkbox(r){
+ const id=pickId(r),yes=selectable(r)
+ if(!yes)return sourceTab()&&inQueue(id)?'<small title="Staat al in Downloads">✓</small>':'<small>—</small>'
+ return '<input type="checkbox" aria-label="Selecteer '+esc(r.Titel)+'" data-pick="'+esc(id)+'" '+(selectedSet().has(id)?'checked':'')+'>'
+}
+const ready=r=>!!choice(pickId(r))&&r.audio&&r.Controle.startsWith('Beluisteren')&&r.total&&!r.exact&&!r.verified
 const eligible=r=>r.decision==='approved'&&ready(r)
-const failed=r=>!r.audio&&!r.decision
+const failed=r=>!!choice(pickId(r))&&!waiting(r)&&!r.audio&&!r.decision&&!r.verified
+const canStart=r=>!!choice(pickId(r))&&waiting(r)&&!r.decision&&!r.verified
 const review=r=>r.Controle.startsWith('Duur wijkt af')||r.issue
 function actions(r,i){
  const btn=(a,t)=>'<button data-cmd="'+a+'" data-idx="'+i+'">'+t+'</button>'
@@ -173,7 +244,8 @@ function actions(r,i){
   if(r.verified)html+='<small class="mint">Import bevestigd</small>'
   else if(r.decision)html+='<small>'+(r.decision==='approved'?'Goedgekeurd':'Afgewezen')+'</small>'+btn('reset','Herstellen')
   else {
-   if(ready(r))html+=btn('approve','Goedkeuren')
+   if(toApprove(r))html+=btn('approve','Goedkeuren')
+   if(canStart(r))html+=btn('resume','Start')
    if(failed(r))html+=btn('retry','Opnieuw')
    html+=btn('reject','Afwijzen')
   }
@@ -184,10 +256,13 @@ function toolbar(all){
  const visible=tab===4&&batch===premium
  $('commands').hidden=!visible
  if(!visible)return
- const n=all.filter(eligible).length
+ const selected=scope(),n=selected.filter(eligible).length
  $('import').textContent='Importeer goedgekeurd ('+n+')'
  $('import').disabled=!n||job.busy
- $('retry').disabled=!all.some(failed)||job.busy
+ $('retry').disabled=!selected.some(failed)||job.busy
+ $('resume').disabled=!selected.some(canStart)||job.busy
+ $('resume').textContent='Start / hervat ('+selected.filter(canStart).length+')'
+ $('retry').textContent='Opnieuw ('+selected.filter(failed).length+')'
  $('mode').value=mode
 }
 function progress(j){
@@ -197,23 +272,37 @@ function progress(j){
  $('meter').hidden=!j.total
  $('meter').max=j.total||1;$('meter').value=j.done
  $('pause').hidden=!j.busy
- for(let id of ['resume','report'])$(id).disabled=j.busy
- toolbar(activeRows)
+ $('report').disabled=j.busy
+ toolbar(activeRows);selectedDisplay()
 }
 async function send(action,ids=[]){
  if(pending)return
- if(action==='import'&&!confirm('Importeer alle '+ids.length+' goedgekeurde nummers in Beets, ook buiten het filter? Na verificatie start de rapporttaak.'))return
+ if(action==='import'&&!confirm('Importeer '+ids.length+' goedgekeurde nummers in Beets? Na verificatie start de rapporttaak.'))return
  pending=true
  try{
  const res=await fetch('/action',{method:'POST',headers:{'Content-Type':'application/json','X-ModPod':'__TOKEN__'},body:JSON.stringify({action,ids})})
  if(!res.ok)throw Error(res.status===403?'Herlaad het dashboard.':await res.text())
+ if(action==='enqueue')ids.forEach(id=>selectSource.delete(id))
+ if(['approve','reject','reset','import'].includes(action))ids.forEach(id=>selectQueue.delete(id))
  await refresh()
  }catch(e){$('error').textContent=e.message}
  finally{pending=false}
 }
 $('mode').onchange=e=>{mode=+e.target.value;page=0;render()}
-for(let id of ['resume','retry','report','pause'])$(id).onclick=()=>send(id)
-$('import').onclick=()=>send('import',activeRows.filter(eligible).map(r=>r['Spotify-ID']))
+for(let id of ['report','pause'])$(id).onclick=()=>send(id)
+$('resume').onclick=()=>send('resume',ids(scope(),canStart))
+$('retry').onclick=()=>send('retry',ids(scope(),failed))
+$('import').onclick=()=>send('import',ids(scope(),eligible))
+$('table').onchange=e=>{
+ const input=e.target.closest('input[data-pick]')
+ if(!input)return
+ const selected=selectedSet(),id=input.dataset.pick
+ if(input.checked)selected.add(id);else selected.delete(id)
+ for(const box of $('table').querySelectorAll('input[data-pick]')){
+   if(box.dataset.pick===id){box.checked=input.checked;box.closest('tr').classList.toggle('selected-row',box.checked)}
+ }
+ selectedDisplay();toolbar(activeRows)
+}
 $('table').onclick=e=>{
  const b=e.target.closest('button[data-cmd]')
  if(!b)return
@@ -266,11 +355,11 @@ function render(){
  }else if(tab===4){
  let item=data.batches.find(x=>x.name===batch),all=item?.rows||[]
  activeRows=all;toolbar(all)
- const pick=[()=>true,r=>ready(r)&&!r.decision,review,failed,eligible,r=>r.verified,r=>r.decision==='rejected']
+ const pick=[()=>true,r=>ready(r)&&!r.decision,review,failed,eligible,r=>r.verified,r=>r.decision==='rejected',waiting]
  rows=all.filter(r=>search(r.Titel+' '+r.Artiest)&&(batch!==premium||pick[mode](r)))
  head=['Nummer','Controle','Overdracht','Playlistrapport','Acties']
  draw=r=>['<strong>'+esc(r.Titel)+'</strong><small>'+esc(r.Artiest)+' · '+esc(r.Duur)+' s</small>','<small class="'+(r.Controle.startsWith('Beluisteren')?'mint':'amber')+'">'+esc(r.Controle)+'</small>',r.verified?'<small class="mint">'+esc(r.verified)+'</small>':esc(r.inbox),r.total?('<strong>'+r.exact+' / '+r.total+' betrouwbaar</strong><small>'+r.temp+' tijdelijk · '+(r.total-r.exact-r.temp)+' ontbrekend</small>'+r.paths.map(x=>'<small>'+esc(x)+'</small>').join('')):'Geen ID-koppeling',actions(r,all.indexOf(r))]
- note=item?(item.stamp+' · '+all.length+' gecontroleerd · '+count(all,r=>r.Controle.startsWith('Beluisteren'))+' binnen grenzen · '+count(all,r=>r.exact>0)+' betrouwbaar gekoppeld. Een koppeling kan ook van een andere bron komen.'):'Nog geen testrapport.'
+ note=batch!==premium?all.length+' eerdere MP3-downloads · '+count(all,r=>r.exact>0)+' nummers betrouwbaar gekoppeld.':item?(all.length+' unieke nummers · '+count(all,canStart)+' wachtend · '+count(all,toApprove)+' te beoordelen · '+count(all,eligible)+' goedgekeurd · '+count(all,r=>!!r.verified)+' import bevestigd. Laatst gewijzigd '+(item.stamp||'—')):'Nog geen downloads.'
  }else if(tab===5){
  const formats=new Map(),files=new Set()
  for(const r of data.rows){
@@ -289,12 +378,15 @@ function render(){
  rows=all.filter(r=>(tab!==2||missing(r))&&(tab!==3||[x=>temp(x)||low(x)||changed(x),temp,low,changed][filter](r))&&search([r.Titel,r.Artiest,r.Album,r['Vervangende titel'],r['Bibliotheek-pad']].join(' ')))
  head=['Nummer','Playlist','Status','Bestand of uitvoering']
  draw=r=>['<strong>'+esc(r.Titel)+'</strong><small>'+esc(r.Artiest)+' · '+esc(r.Album)+'</small>',esc(r.Playlist)+'<small>#'+esc(r.Volgorde)+'</small>','<span class="pill '+(loss(r)?'mint':missing(r)?'':'amber')+'">'+(missing(r)?'Ontbreekt':temp(r)?'Tijdelijk':changed(r)?'FLAC-vervanging':loss(r)?'Lossless':low(r)?'Kwaliteit upgraden':'Onbekend')+'</span>',(temp(r)?esc(r['Vervangende artiest']+' · '+r['Vervangende titel']):'')+'<small>'+esc(r['Bibliotheek-pad']||'—')+'</small><small>'+esc(r['Upgrade-reden']||r.Kwaliteitsreden)+'</small>']
- note=num(count(all,loss))+' lossless · '+num(count(all,low))+' kwaliteit te verbeteren · '+num(count(all,changed))+' FLAC-vervangingen in het rapport'
+ note=(tab===2||tab===3?'Downloadselectie op Spotify-ID. Reeds betrouwbare nummers en nummers zonder eenduidige ID of speelduur blijven buiten de downloadwachtrij. · ':'')+num(count(all,loss))+' lossless · '+num(count(all,low))+' kwaliteit te verbeteren · '+num(count(all,changed))+' FLAC-vervangingen in het rapport'
  }
  $('note').textContent=note;$('total').textContent=num(rows.length)+(tab?' regels':' playlists')
  let pages=Math.ceil(rows.length/50);page=Math.max(0,Math.min(page,pages-1))
  let slice=rows.slice(page*50,page*50+50)
- $('table').innerHTML=rows.length?'<table><thead><tr>'+head.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+slice.map(r=>'<tr class="'+(tab?'':'click')+'">'+draw(r).map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table>':'<p class="card">Geen resultaten</p>'
+ visibleRows=slice;filteredRows=rows
+ const showPick=sourceTab()||queueTab()
+ $('table').innerHTML=rows.length?'<table><thead><tr>'+(showPick?'<th class="selector" title="Selectie">✓</th>':'')+head.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+slice.map(r=>'<tr class="'+(showPick&&selectedSet().has(pickId(r))?'selected-row':tab?'':'click')+'">'+(showPick?'<td class="selector">'+checkbox(r)+'</td>':'')+draw(r).map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table>':'<p class="card">Geen resultaten</p>'
+ selectedDisplay();toolbar(activeRows)
  if(!tab)$('table').querySelectorAll('tbody tr').forEach((el,i)=>el.onclick=()=>go(1,slice[i][0]))
  $('foot').innerHTML=pages>1?'<button id="prev">Vorige</button> '+(page+1)+' / '+pages+' <button id="next">Volgende</button>':''
  if(pages>1){$('prev').disabled=!page;$('next').disabled=page===pages-1;for(let [id,n] of [['prev',-1],['next',1]])$(id).onclick=()=>{page+=n;render();$('tabs').scrollIntoView()}}
@@ -305,6 +397,10 @@ async function refresh(){
  $('refresh').disabled=true
  try{
  data=await (await fetch('/data')).json();groups=new Map()
+ queuedIds=new Set(queueRows().map(pickId))
+ if(data.selection_ready)selectSource=new Set([...selectSource].filter(id=>choice(id)&&!inQueue(id)))
+ const canSelect=new Set(queueRows().filter(r=>!r.verified).map(pickId))
+ selectQueue=new Set([...selectQueue].filter(id=>canSelect.has(id)))
  for(let r of data.rows){if(!groups.has(r.Playlist))groups.set(r.Playlist,[]);groups.get(r.Playlist).push(r)}
  $('error').textContent=data.errors.join('\n');summary();progress(data.job)
  if(document.activeElement===$('q')){if(!groups.has(list))list='';render()}else controls()
@@ -349,7 +445,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(403)
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 4096:
+            if not 0 < length <= 180000:
                 raise ValueError("Ongeldige aanvraag")
             req = json.loads(self.rfile.read(length))
             self.server.queue.action(req["action"], req["ids"])
