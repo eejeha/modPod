@@ -206,6 +206,77 @@ class DashboardTests(unittest.TestCase):
         q.action("reset",[T,*ids])
         self.assertTrue(all(not q.rows()[t]["decision"] for t in [T,*ids]))
 
+    def test_auto_import_and_continue_after_exception(self):
+        q = self.q
+        ids = self.more_tracks(3)
+        q.action("enqueue", ids)
+        exe = self.root / "Tools/spotdl/Scripts/spotdl.exe"
+        exe.parent.mkdir(parents=True)
+        exe.touch()
+        q.action("reject", [ids[2]])
+        def fetch(folder, track, *args):
+            if track == ids[0]:
+                return "Lage bitrate | AAC 128.0 kbit/s"
+            audio = q.file(track)
+            audio.parent.mkdir(parents=True)
+            audio.write_bytes(b"fresh audio")
+            return "Beluisteren | AAC 256.0 kbit/s | +0.0 s"
+        def copy(root, file, row, checksum):
+            self.assertEqual(actions.digest(file), checksum)
+            return str(root / "Library" / (row["Spotify-ID"]+".m4a"))
+        with patch.object(actions.shutil,"which",return_value=True), \
+                patch.object(actions.pilot,"modpod_profile"), \
+                patch.object(actions.pilot,"measure_aac",return_value="Beluisteren | AAC 256.0 kbit/s | +0.0 s"), \
+                patch.object(actions.pilot,"fetch_aac",side_effect=fetch) as download, \
+                patch.object(actions,"import_copy",side_effect=copy) as import_, \
+                patch.object(actions,"trigger") as trigger:
+            result = q.run("auto", [ids[0], T, ids[1], ids[2]], q.rows())
+            self.assertIn("2 imports bevestigd",result)
+            self.assertIn("1 uitzonderingen",result)
+            self.assertEqual(download.call_count,2)
+            self.assertEqual(import_.call_count,2)
+            trigger.assert_called_once()
+            self.assertIn("Lage bitrate",q.rows()[ids[0]]["issue"])
+            self.assertEqual(q.rows()[ids[2]]["decision"],"rejected")
+            self.assertEqual(q.rows()[T]["decision"],"imported")
+            self.assertEqual(q.rows()[ids[1]]["decision"],"imported")
+            q.run("auto", [], q.rows())
+            self.assertEqual(download.call_count,2)
+            self.assertEqual(import_.call_count,2)
+
+    def test_automatic_enqueue_is_explicit_and_scoped(self):
+        q = self.q
+        ids = self.more_tracks(2)
+        with patch.object(q,"start_worker") as start:
+            q.action("enqueue_auto",ids)
+            start.assert_called_once_with("auto",ids,{})
+            self.assertEqual(q.rows()[ids[0]]["Controle"],actions.WAITING)
+            q.action("enqueue_auto",ids)
+            self.assertEqual(start.call_count,1)
+
+    def test_auto_respects_changed_approval(self):
+        q = self.q
+        q.action("approve",[T])
+        self.file.write_bytes(b"changed")
+        with patch.object(actions.shutil,"which",return_value=True), \
+                patch.object(actions,"import_copy") as import_, patch.object(actions,"trigger") as trigger:
+            q.run("auto",[T],q.rows())
+            import_.assert_not_called()
+            trigger.assert_not_called()
+            self.assertIn("gewijzigd",q.rows()[T]["issue"])
+
+    def test_auto_skips_new_reliable_match(self):
+        q = self.q
+        path = self.root/"Sync/modpod-quality-details.csv"
+        def measured(*args):
+            path.write_text(path.read_text(encoding="utf-8-sig").replace("Geen betrouwbare match","OK"),encoding="utf-8-sig")
+            return "Beluisteren | AAC 256.0 kbit/s"
+        with patch.object(actions.shutil,"which",return_value=True), \
+                patch.object(actions.pilot,"measure_aac",side_effect=measured), \
+                patch.object(actions,"import_copy") as import_:
+            self.assertIn("1 al gekoppeld",q.run("auto",[T],q.rows()))
+            import_.assert_not_called()
+
     def test_http(self):
         server=gui.ThreadingHTTPServer(("127.0.0.1",0),gui.Handler)
         server.root=self.root

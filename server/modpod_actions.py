@@ -92,7 +92,7 @@ def validate(file, row):
         "format_tags=artist,title", "-of", "json", str(file)], timeout=30)
     tags = {k.lower(): v for k, v in json.loads(metadata)["format"]["tags"].items()}
     lead = compact(re.split("[,;]", row["Artiest"])[0])
-    if (not lead or not compact(tags["artist"]).startswith(lead)
+    if (not lead or compact(re.split("[,;]", tags["artist"])[0]) != lead
             or not compact(row["Titel"]) or compact(tags["title"]) != compact(row["Titel"])):
         raise ValueError("Controleer artiest en titel in de tags")
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(file),
@@ -118,6 +118,7 @@ def import_copy(root, file, row, checksum):
     library = root / "Library"
     found = verify(cmd, library, file, checksum)
     if found:
+        validate(file, row)
         return found
     with tempfile.TemporaryDirectory(dir=file.parent) as temp:
         copy = Path(temp) / "pilot.m4a"
@@ -258,7 +259,7 @@ class Queue:
             if self.job["busy"]:
                 raise ValueError("Er loopt al een opdracht")
             rows, choices = self.current()
-            if action == "enqueue":
+            if action in ("enqueue", "enqueue_auto"):
                 if not ids or any(t not in choices for t in ids):
                     raise ValueError("Selectie niet meer beschikbaar. Vernieuw het playlistrapport.")
                 updates = {t: {"row": choices[t].copy(), "decision": "", "issue": ""}
@@ -267,6 +268,8 @@ class Queue:
                     self.save_many(updates)
                 self.job.update(text=f"{len(updates)} nummers toegevoegd · {len(ids)-len(updates)} stonden al in de wachtrij",
                                 done=0, total=0)
+                if action == "enqueue_auto" and updates:
+                    self.start_worker("auto", list(updates), {})
                 return
             if any(t not in rows for t in ids):
                 raise ValueError("Selectie gewijzigd. Vernieuw het overzicht.")
@@ -288,13 +291,16 @@ class Queue:
                                       checksum=checksum, issue="")
                 self.save_many(updates)
                 return
-            if action not in ("resume", "retry", "import", "report"):
+            if action not in ("resume", "retry", "import", "report", "auto", "auto_retry"):
                 raise ValueError("Onbekende actie")
             if action == "import" and (not ids or any(t not in choices or rows[t].get("decision") != "approved" for t in ids)):
                 raise ValueError("Kies goedgekeurde, nog ontbrekende nummers")
-            self.stop.clear()
-            self.job = dict(busy=True, text="Voorbereiden…", done=0, total=0)
-            threading.Thread(target=self.worker, args=(action, ids, rows), daemon=False).start()
+            self.start_worker(action, ids, rows)
+
+    def start_worker(self, action, ids, rows):
+        self.stop.clear()
+        self.job = dict(busy=True, text="Voorbereiden…", done=0, total=0)
+        threading.Thread(target=self.worker, args=(action, ids, rows), daemon=False).start()
 
     def worker(self, action, ids, rows):
         try:
@@ -305,6 +311,8 @@ class Queue:
             self.job.update(busy=False, text=message)
 
     def run(self, action, ids, rows):
+        if action in ("auto", "auto_retry"):
+            return self.run_auto(ids, retry=action == "auto_retry")
         if action == "report":
             try:
                 trigger()
@@ -374,3 +382,98 @@ class Queue:
             except (OSError, subprocess.SubprocessError):
                 result += " · Start de rapporttaak later opnieuw"
         return result
+
+
+    def run_auto(self, ids, retry=False):
+        """Download and import screened tracks; isolate individual exceptions."""
+        rows, choices = self.current()
+        work = []
+        for t in ids or list(rows):
+            r = rows.get(t, {})
+            if t not in choices or not r or r.get("verified") or r.get("decision") == "rejected":
+                continue
+            if retry:
+                if r.get("issue") or (r["Controle"] != WAITING and not r.get("audio")):
+                    work.append(t)
+            elif not r.get("issue") and (r["Controle"] == WAITING or
+                    r["Controle"].startswith("Beluisteren") or r.get("decision") == "approved"):
+                work.append(t)
+        if not work:
+            return "Geen automatisch te verwerken nummers in deze selectie."
+        self.job["total"] = len(work)
+        start = time.monotonic()
+        imported = exceptions = skipped = 0
+        exe = self.root / "Tools/spotdl/Scripts/spotdl.exe"
+        profile = None
+        try:
+            if not shutil.which("ffprobe") or not shutil.which("ffmpeg"):
+                raise ValueError("ffprobe of ffmpeg ontbreekt")
+            if any(not self.file(t).is_file() for t in work):
+                if not exe.is_file():
+                    raise ValueError("spotDL ontbreekt")
+                profile = pilot.modpod_profile()
+            for i, t in enumerate(work):
+                if self.stop.is_set():
+                    break
+                r = rows[t]
+                choice = choices[t]
+                phase = "Controle"
+                try:
+                    self.job["text"] = "Controleren · " + choice["Titel"]
+                    file = self.file(t)
+                    if r.get("decision") == "approved" and (not file.is_file() or
+                            digest(file) != self.state[t].get("checksum")):
+                        raise ValueError("Bestand gewijzigd sinds goedkeuring")
+                    if not file.is_file():
+                        phase = "Download"
+                        self.job["text"] = "Downloaden · " + choice["Titel"]
+                        status = pilot.fetch_aac(self.folder, t, float(choice["Duur"]), exe, profile)
+                        file = self.file(t)
+                    else:
+                        status = pilot.measure_aac(file, float(choice["Duur"]))
+                    self.save(t, row={**choice, "Controle": status}, issue="")
+                    if not status.startswith("Beluisteren") or not file.is_file():
+                        raise ValueError(status)
+                    phase = "Controle"
+                    # Re-read published data after download. A new reliable match
+                    # or changed export must never be overridden.
+                    current_rows, current_choices = self.current()
+                    current = current_choices.get(t)
+                    if current is None:
+                        if current_rows.get(t, {}).get("exact"):
+                            self.save(t, issue="", decision="")
+                            skipped += 1
+                            continue
+                        raise ValueError("Actueel playlistrapport niet beschikbaar voor dit nummer")
+                    if (pilot.meta(current["Artiest"], current["Titel"], current["Album"]), float(current["Duur"])) != (
+                            pilot.meta(choice["Artiest"], choice["Titel"], choice["Album"]), float(choice["Duur"])):
+                        raise ValueError("Metadata gewijzigd. Controleer de selectie.")
+                    checksum = digest(file)
+                    if r.get("decision") == "approved" and checksum != self.state[t].get("checksum"):
+                        raise ValueError("Bestand gewijzigd sinds goedkeuring")
+                    phase = "Import"
+                    self.job["text"] = "Importeren · " + choice["Titel"]
+                    # import_copy validates codec, bitrate, duration, tags and
+                    # full decoding on the copy, then verifies identical bytes in Beets.
+                    found = import_copy(self.root, file, current, checksum)
+                    self.save(t, verified=found, decision="imported", checksum=checksum, issue="")
+                    imported += 1
+                except (KeyError, ValueError, OSError, subprocess.SubprocessError) as e:
+                    self.save(t, issue=phase + " · " + (str(e) if isinstance(e, ValueError) else type(e).__name__))
+                    exceptions += 1
+                finally:
+                    elapsed = time.monotonic() - start
+                    self.job.update(done=i+1, eta=round(elapsed*(len(work)-i-1)/(i+1)),
+                                    speed=round((i+1)*60/max(.1,elapsed),1))
+        finally:
+            # Even a pause or unexpected error must publish completed imports.
+            if imported:
+                try:
+                    trigger()
+                    report = " · Rapporttaak gestart"
+                except (OSError, subprocess.SubprocessError):
+                    report = " · Rapport volgt via geplande taak"
+            else:
+                report = ""
+        return (("Gepauzeerd · " if self.stop.is_set() else "") +
+                f"{imported} imports bevestigd · {exceptions} uitzonderingen · {skipped} al gekoppeld" + report)

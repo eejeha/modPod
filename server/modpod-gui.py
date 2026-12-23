@@ -150,7 +150,7 @@ def snapshot(root, queue=None):
 
 
 PAGE = r"""<!doctype html><html lang="nl"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>modPod · Muziekserver 3.0</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>modPod · Muziekserver 3.1</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#101315;color:#f4f6f7;font:15px/1.45 'Segoe UI',Arial,sans-serif;--mint:#79efc6;--yellow:#ffc576;--dim:#a4aeb5;--line:#303639}
 main,header{width:min(1210px,94%);margin:auto}header,.row,nav,.stats,.key{display:flex;align-items:center;gap:14px}header{height:80px;border-bottom:1px solid var(--line)}b.logo{font-size:25px;letter-spacing:-1px}svg{vertical-align:middle}.right{margin-left:auto}
@@ -162,10 +162,10 @@ nav{gap:4px;overflow:auto;border-bottom:1px solid var(--line);margin-bottom:20px
 [hidden]{display:none!important}#commands,#work,#player{flex-wrap:wrap;gap:8px;margin:12px 0;padding:14px;background:#1b2224;border:1px solid var(--line);border-radius:12px}#commands button,#commands select,.acts button,#work button{padding:7px 10px;font-size:13px}.acts{display:flex;flex-wrap:wrap;gap:5px;min-width:122px}.acts small{width:100%}button:disabled{opacity:.45;cursor:default}#import{background:var(--mint);color:#11251f;font-weight:600}#player{position:sticky;bottom:10px;z-index:2;box-shadow:0 6px 25px #0009}audio{height:39px;flex:1;min-width:215px}#song{max-width:48%}progress{accent-color:var(--mint)}#commands small{width:100%}
 #selection{margin:12px 0;padding:13px 15px;flex-wrap:wrap;border:1px solid var(--line);border-radius:12px;background:#1b2224;gap:8px}#selection button{padding:7px 10px;font-size:13px}#enqueue{background:var(--mint);color:#11251f;font-weight:600}.selector{width:44px;min-width:44px;text-align:center;padding:8px 10px}.selector input{width:17px;height:17px;accent-color:var(--mint);cursor:pointer;vertical-align:middle}.selector input:disabled{opacity:.35;cursor:default}.selected-row td{background:#23312e}#selcount{font-weight:600}#queuestats{margin-left:auto}#selection .dim{font-size:12px}
 </style>
-<header><svg width="35" height="35" viewBox="0 0 36 36"><rect width="36" height="36" rx="10" fill="#79efc6"/><path d="M7 16v4m5-9v14m6-19v24m6-19v14m5-9v4" stroke="#101c19" stroke-width="3" stroke-linecap="round"/></svg><b class="logo">modPod</b><span class="dim">Muziekserver 3.0</span><small class="right" id="stamp"></small><button id="refresh">↻ Vernieuwen</button></header>
+<header><svg width="35" height="35" viewBox="0 0 36 36"><rect width="36" height="36" rx="10" fill="#79efc6"/><path d="M7 16v4m5-9v14m6-19v24m6-19v14m5-9v4" stroke="#101c19" stroke-width="3" stroke-linecap="round"/></svg><b class="logo">modPod</b><span class="dim">Muziekserver 3.1</span><small class="right" id="stamp"></small><button id="refresh">↻ Vernieuwen</button></header>
 <main><div id="error" role="status"></div><div class="hero"><section class="card lead" id="hero"></section>
 <section class="card"><div class="row"><h2>Serverstatus</h2><small class="right">Windows</small></div><div id="jobs">Taken ophalen…</div></section></div>
-<nav id="tabs"></nav><div id="tools" class="row"></div><div id="commands" class="row" hidden><button id="resume">Start / hervat</button><button id="retry">Opnieuw bij fouten</button><button id="import">Importeer goedgekeurd</button><button id="report">Rapport starten</button><select class="right" id="mode" aria-label="Wachtrij"><option value="0">Alle nummers</option><option value="7">Wacht op download</option><option value="1">Te beluisteren</option><option value="2">Controle nodig</option><option value="3">Mislukt</option><option value="4">Goedgekeurd</option><option value="5">Geïmporteerd</option><option value="6">Afgewezen</option></select><small>Premium AAC · minimaal 220 kbit/s · maximaal 2 s verschil. Afwijzen bewaart het bestand. Pauzeren stopt na het huidige nummer.</small></div>
+<nav id="tabs"></nav><div id="tools" class="row"></div><div id="commands" class="row" hidden><button id="resume">Start / hervat</button><button id="retry">Opnieuw bij fouten</button><button id="import">Importeer goedgekeurd</button><button id="report">Rapport starten</button><select class="right" id="mode" aria-label="Wachtrij"><option value="0">Alle nummers</option><option value="7">Wacht op download</option><option value="1">Te beluisteren</option><option value="2">Controle nodig</option><option value="3">Mislukt</option><option value="4">Goedgekeurd</option><option value="5">Geïmporteerd</option><option value="6">Afgewezen</option></select><small>Automatische download, controle en Beets-import · AAC minstens 220 kbit/s · maximaal 2 s verschil. Uitzonderingen worden overgeslagen. Pauzeren stopt na het huidige nummer.</small></div>
 <div id="selection" class="row" hidden><span id="selcount">0 geselecteerd</span><button id="selectpage">Selecteer pagina</button><button id="selectfilter">Selecteer filter</button><button id="clearsel">Wis selectie</button><button id="enqueue">Zet in wachtrij</button><button id="viewqueue">Naar downloads</button><button id="approveMany">Goedkeuren</button><button id="rejectMany">Afwijzen</button><button id="resetMany">Herstellen</button><span class="dim" id="queuestats"></span></div>
 <div class="row" id="work" role="status" hidden><span id="message"></span><progress id="meter" class="right"></progress><button id="pause">Pauzeren</button></div><div id="note" class="dim"></div><div id="table" class="table"></div><div class="row" id="foot"></div><div class="row" hidden id="player"><strong id="song"></strong><audio controls id="audio"></audio><button id="close">Sluiten</button></div></main>
 <script>
@@ -203,7 +203,7 @@ function selectedDisplay(){
  for(let id of ['enqueue','viewqueue'])$(id).hidden=!source
  for(let id of ['approveMany','rejectMany','resetMany'])$(id).hidden=source
  if(source){
-    $('enqueue').textContent='Zet '+num(selected.size)+' in wachtrij'
+    $('enqueue').textContent='Download & importeer '+num(selected.size)
     $('enqueue').disabled=!selected.size||job.busy||!data.selection_ready
     const choices=[...selected].map(choice).filter(Boolean)
     const impact=choices.reduce((a,r)=>a+r.missing,0),temp=choices.reduce((a,r)=>a+r.temporary,0)
@@ -224,7 +224,7 @@ function selectRows(rows){
 $('selectpage').onclick=()=>selectRows(visibleRows)
 $('selectfilter').onclick=()=>selectRows(filteredRows)
 $('clearsel').onclick=()=>{selectedSet().clear();render()}
-$('enqueue').onclick=()=>send('enqueue',[...selectSource])
+$('enqueue').onclick=()=>send('enqueue_auto',[...selectSource])
 $('viewqueue').onclick=()=>{batch=premium;go(4)}
 for(let [id,action,fn] of [['approveMany','approve',toApprove],['rejectMany','reject',toReject],['resetMany','reset',toReset]])$(id).onclick=()=>send(action,ids(pickedRows(),fn))
 function checkbox(r){
@@ -237,6 +237,8 @@ const eligible=r=>r.decision==='approved'&&ready(r)
 const failed=r=>!!choice(pickId(r))&&!waiting(r)&&!r.audio&&!r.decision&&!r.verified
 const canStart=r=>!!choice(pickId(r))&&waiting(r)&&!r.decision&&!r.verified
 const review=r=>r.Controle.startsWith('Duur wijkt af')||r.issue
+const canAuto=r=>!!choice(pickId(r))&&!r.verified&&r.decision!=='rejected'&&!r.issue&&(waiting(r)||r.Controle.startsWith('Beluisteren')||r.decision==='approved')
+const canRetry=r=>!!choice(pickId(r))&&!r.verified&&r.decision!=='rejected'&&(!!r.issue||failed(r))
 function actions(r,i){
  const btn=(a,t)=>'<button data-cmd="'+a+'" data-idx="'+i+'">'+t+'</button>'
  let html=r.audio?btn('play','▶ Luister'):''
@@ -245,8 +247,8 @@ function actions(r,i){
   else if(r.decision)html+='<small>'+(r.decision==='approved'?'Goedgekeurd':'Afgewezen')+'</small>'+btn('reset','Herstellen')
   else {
    if(toApprove(r))html+=btn('approve','Goedkeuren')
-   if(canStart(r))html+=btn('resume','Start')
-   if(failed(r))html+=btn('retry','Opnieuw')
+   if(canAuto(r))html+=btn('auto','Verwerk')
+   if(canRetry(r))html+=btn('auto_retry','Opnieuw')
    html+=btn('reject','Afwijzen')
   }
  }
@@ -259,10 +261,10 @@ function toolbar(all){
  const selected=scope(),n=selected.filter(eligible).length
  $('import').textContent='Importeer goedgekeurd ('+n+')'
  $('import').disabled=!n||job.busy
- $('retry').disabled=!selected.some(failed)||job.busy
- $('resume').disabled=!selected.some(canStart)||job.busy
- $('resume').textContent='Start / hervat ('+selected.filter(canStart).length+')'
- $('retry').textContent='Opnieuw ('+selected.filter(failed).length+')'
+ $('retry').disabled=!selected.some(canRetry)||job.busy
+ $('resume').disabled=!selected.some(canAuto)||job.busy
+ $('resume').textContent='Verwerk automatisch ('+selected.filter(canAuto).length+')'
+ $('retry').textContent='Opnieuw ('+selected.filter(canRetry).length+')'
  $('mode').value=mode
 }
 function progress(j){
@@ -282,7 +284,7 @@ async function send(action,ids=[]){
  try{
  const res=await fetch('/action',{method:'POST',headers:{'Content-Type':'application/json','X-ModPod':'__TOKEN__'},body:JSON.stringify({action,ids})})
  if(!res.ok)throw Error(res.status===403?'Herlaad het dashboard.':await res.text())
- if(action==='enqueue')ids.forEach(id=>selectSource.delete(id))
+ if(action==='enqueue'||action==='enqueue_auto')ids.forEach(id=>selectSource.delete(id))
  if(['approve','reject','reset','import'].includes(action))ids.forEach(id=>selectQueue.delete(id))
  await refresh()
  }catch(e){$('error').textContent=e.message}
@@ -290,8 +292,8 @@ async function send(action,ids=[]){
 }
 $('mode').onchange=e=>{mode=+e.target.value;page=0;render()}
 for(let id of ['report','pause'])$(id).onclick=()=>send(id)
-$('resume').onclick=()=>send('resume',ids(scope(),canStart))
-$('retry').onclick=()=>send('retry',ids(scope(),failed))
+$('resume').onclick=()=>send('auto',ids(scope(),canAuto))
+$('retry').onclick=()=>send('auto_retry',ids(scope(),canRetry))
 $('import').onclick=()=>send('import',ids(scope(),eligible))
 $('table').onchange=e=>{
  const input=e.target.closest('input[data-pick]')
@@ -359,7 +361,7 @@ function render(){
  rows=all.filter(r=>search(r.Titel+' '+r.Artiest)&&(batch!==premium||pick[mode](r)))
  head=['Nummer','Controle','Overdracht','Playlistrapport','Acties']
  draw=r=>['<strong>'+esc(r.Titel)+'</strong><small>'+esc(r.Artiest)+' · '+esc(r.Duur)+' s</small>','<small class="'+(r.Controle.startsWith('Beluisteren')?'mint':'amber')+'">'+esc(r.Controle)+'</small>',r.verified?'<small class="mint">'+esc(r.verified)+'</small>':esc(r.inbox),r.total?('<strong>'+r.exact+' / '+r.total+' betrouwbaar</strong><small>'+r.temp+' tijdelijk · '+(r.total-r.exact-r.temp)+' ontbrekend</small>'+r.paths.map(x=>'<small>'+esc(x)+'</small>').join('')):'Geen ID-koppeling',actions(r,all.indexOf(r))]
- note=batch!==premium?all.length+' eerdere MP3-downloads · '+count(all,r=>r.exact>0)+' nummers betrouwbaar gekoppeld.':item?(all.length+' unieke nummers · '+count(all,canStart)+' wachtend · '+count(all,toApprove)+' te beoordelen · '+count(all,eligible)+' goedgekeurd · '+count(all,r=>!!r.verified)+' import bevestigd. Laatst gewijzigd '+(item.stamp||'—')):'Nog geen downloads.'
+ note=batch!==premium?all.length+' eerdere MP3-downloads · '+count(all,r=>r.exact>0)+' nummers betrouwbaar gekoppeld.':item?(all.length+' unieke nummers · '+count(all,canStart)+' wachtend · '+count(all,review)+' uitzonderingen · '+count(all,eligible)+' goedgekeurd · '+count(all,r=>!!r.verified)+' import bevestigd. Laatst gewijzigd '+(item.stamp||'—')):'Nog geen downloads.'
  }else if(tab===5){
  const formats=new Map(),files=new Set()
  for(const r of data.rows){
