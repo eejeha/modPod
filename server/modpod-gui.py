@@ -1,7 +1,9 @@
 """Local Windows dashboard. Python 3.12, standard library only."""
 import argparse
-import base64
 import getpass
+from http.cookies import SimpleCookie, CookieError
+from urllib.parse import parse_qs
+from modpod_auth import Auth, COOKIE, config_path, session_cookie
 from contextlib import ExitStack
 from threading import Thread
 import secrets
@@ -150,7 +152,7 @@ def snapshot(root, queue=None):
 
 
 PAGE = r"""<!doctype html><html lang="nl"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>modPod · Muziekserver 3.1</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>modPod · Muziekserver 3.2</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#101315;color:#f4f6f7;font:15px/1.45 'Segoe UI',Arial,sans-serif;--mint:#79efc6;--yellow:#ffc576;--dim:#a4aeb5;--line:#303639}
 main,header{width:min(1210px,94%);margin:auto}header,.row,nav,.stats,.key{display:flex;align-items:center;gap:14px}header{height:80px;border-bottom:1px solid var(--line)}b.logo{font-size:25px;letter-spacing:-1px}svg{vertical-align:middle}.right{margin-left:auto}
@@ -158,11 +160,12 @@ small,.dim{font-size:13px;color:var(--dim)}button,input,select{font:inherit;back
 .hero{display:grid;grid-template-columns:1.75fr 1fr;gap:18px;margin:26px 0}.card{border:1px solid var(--line);border-radius:18px;background:#191d20;padding:23px 26px}.lead{background:radial-gradient(ellipse at 98% 0%,#22433d,transparent 58%),#191f21}
 h1,h2,p{margin:0}h1{font-size:clamp(44px,5vw,68px);letter-spacing:-3px;line-height:1.2;font-weight:600}h2{font-size:18px;font-weight:600}.bar{height:9px;display:flex;background:#42494f;border-radius:5px;overflow:hidden}.bar i{background:var(--mint)}.bar i+i{background:var(--yellow)}.lead .bar{margin:19px 0;height:12px}.stats{justify-content:space-between;gap:8px}.stats strong{font-size:21px;display:block;font-weight:600}.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--mint);margin-right:7px}.job{padding:14px 0;border-bottom:1px solid var(--line)}.job:last-child{border:0;padding-bottom:0}.mint{color:var(--mint)}.amber,#error{color:var(--yellow)}
 nav{gap:4px;overflow:auto;border-bottom:1px solid var(--line);margin-bottom:20px}nav button{white-space:nowrap;background:none;border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--dim);padding:12px 15px}nav .on{color:var(--mint);border-color:currentColor}#tools{margin:16px 0;flex-wrap:wrap;gap:8px}.table{overflow:auto;border:1px solid var(--line);border-radius:14px}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:13px 17px;border-bottom:1px solid #2a3033}th{font-size:12px;font-weight:500;letter-spacing:.4px;background:#1f2427;color:#c0c9cd}td{background:#171b1e}tr:last-child td{border-bottom:0}.click{cursor:pointer}.click:hover td{background:#222a2c}td small{display:block;max-width:460px;overflow-wrap:anywhere}td strong{font-weight:550}.pill{font-size:12px;border-radius:6px;padding:4px 8px;background:#272f32;white-space:nowrap}.pct{min-width:170px}.pct .bar{margin-top:5px;height:6px}.link{padding:0;border:0;background:none;text-align:left}.link:hover{color:var(--mint)}#foot{margin:18px 0 42px;justify-content:center}#note{margin-bottom:12px}#error{white-space:pre-line}#error:not(:empty){padding-top:18px}
+@media(max-width:520px){header{height:auto;min-height:72px;flex-wrap:wrap;gap:8px;padding:12px 0}header #stamp{order:4;flex-basis:100%;margin-left:0}header #refresh{margin-left:auto} #tools input,#tools select{width:100%;font-size:16px} #selection button,#commands button{min-height:44px} .hero h1{font-size:46px}.stats strong{font-size:19px} #player{bottom:0} #song{max-width:100%}}
 @media(max-width:800px){.hero{grid-template-columns:1fr}.card{padding:18px}header .dim,.hide{display:none}.stats small{font-size:11px}td,th{padding:11px}#tools .right{margin:0}.hero{gap:10px;margin:15px 0}.row{flex-wrap:wrap}nav button{padding:12px 10px}}
 [hidden]{display:none!important}#commands,#work,#player{flex-wrap:wrap;gap:8px;margin:12px 0;padding:14px;background:#1b2224;border:1px solid var(--line);border-radius:12px}#commands button,#commands select,.acts button,#work button{padding:7px 10px;font-size:13px}.acts{display:flex;flex-wrap:wrap;gap:5px;min-width:122px}.acts small{width:100%}button:disabled{opacity:.45;cursor:default}#import{background:var(--mint);color:#11251f;font-weight:600}#player{position:sticky;bottom:10px;z-index:2;box-shadow:0 6px 25px #0009}audio{height:39px;flex:1;min-width:215px}#song{max-width:48%}progress{accent-color:var(--mint)}#commands small{width:100%}
 #selection{margin:12px 0;padding:13px 15px;flex-wrap:wrap;border:1px solid var(--line);border-radius:12px;background:#1b2224;gap:8px}#selection button{padding:7px 10px;font-size:13px}#enqueue{background:var(--mint);color:#11251f;font-weight:600}.selector{width:44px;min-width:44px;text-align:center;padding:8px 10px}.selector input{width:17px;height:17px;accent-color:var(--mint);cursor:pointer;vertical-align:middle}.selector input:disabled{opacity:.35;cursor:default}.selected-row td{background:#23312e}#selcount{font-weight:600}#queuestats{margin-left:auto}#selection .dim{font-size:12px}
 </style>
-<header><svg width="35" height="35" viewBox="0 0 36 36"><rect width="36" height="36" rx="10" fill="#79efc6"/><path d="M7 16v4m5-9v14m6-19v24m6-19v14m5-9v4" stroke="#101c19" stroke-width="3" stroke-linecap="round"/></svg><b class="logo">modPod</b><span class="dim">Muziekserver 3.1</span><small class="right" id="stamp"></small><button id="refresh">↻ Vernieuwen</button></header>
+<header><svg width="35" height="35" viewBox="0 0 36 36"><rect width="36" height="36" rx="10" fill="#79efc6"/><path d="M7 16v4m5-9v14m6-19v24m6-19v14m5-9v4" stroke="#101c19" stroke-width="3" stroke-linecap="round"/></svg><b class="logo">modPod</b><span class="dim">Muziekserver 3.2</span><small class="right" id="stamp"></small><button id="refresh">↻ Vernieuwen</button><form method="post" action="/logout" __LOGOUT__><button type="submit">Uitloggen</button></form></header>
 <main><div id="error" role="status"></div><div class="hero"><section class="card lead" id="hero"></section>
 <section class="card"><div class="row"><h2>Serverstatus</h2><small class="right">Windows</small></div><div id="jobs">Taken ophalen…</div></section></div>
 <nav id="tabs"></nav><div id="tools" class="row"></div><div id="commands" class="row" hidden><button id="resume">Start / hervat</button><button id="retry">Opnieuw bij fouten</button><button id="import">Importeer goedgekeurd</button><button id="report">Rapport starten</button><select class="right" id="mode" aria-label="Wachtrij"><option value="0">Alle nummers</option><option value="7">Wacht op download</option><option value="1">Te beluisteren</option><option value="2">Controle nodig</option><option value="3">Mislukt</option><option value="4">Goedgekeurd</option><option value="5">Geïmporteerd</option><option value="6">Afgewezen</option></select><small>Automatische download, controle en Beets-import · AAC minstens 220 kbit/s · maximaal 2 s verschil. Uitzonderingen worden overgeslagen. Pauzeren stopt na het huidige nummer.</small></div>
@@ -398,7 +401,7 @@ async function refresh(){
  if($('refresh').disabled){again=true;return}
  $('refresh').disabled=true
  try{
- data=await (await fetch('/data')).json();groups=new Map()
+ const response=await fetch('/data');if(response.status===401){location.replace('/');return}if(!response.ok)throw Error('Rapport niet beschikbaar');data=await response.json();groups=new Map()
  queuedIds=new Set(queueRows().map(pickId))
  if(data.selection_ready)selectSource=new Set([...selectSource].filter(id=>choice(id)&&!inQueue(id)))
  const canSelect=new Set(queueRows().filter(r=>!r.verified).map(pickId))
@@ -417,27 +420,94 @@ $('refresh').onclick=refresh;refresh();setInterval(()=>{if(!document.hidden)refr
 </script></html>"""
 
 
+LOGIN = """<!doctype html><html lang="nl"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>modPod · Inloggen</title>
+<style> *{box-sizing:border-box}body{margin:0;background:#101315;color:#f4f6f7;font:16px/1.5 'Segoe UI',Arial,sans-serif;min-height:100vh;display:grid;place-items:center;padding:24px}main{width:min(100%,400px);background:#191f21;padding:28px;border:1px solid #303639;border-radius:20px}h1{font-size:30px;margin:0 0 24px}h1 span{color:#79efc6}label{display:block;color:#c0c9cd;margin:12px 0 5px}input,button{width:100%;font:inherit;padding:12px;border-radius:9px;border:1px solid #363d40;background:#101315;color:inherit}button{background:#79efc6;color:#10251c;font-weight:600;margin-top:22px;border:0;cursor:pointer}p{color:#ffc576}small{color:#a4aeb5;display:block;margin-top:16px}</style>
+<main><h1><span>▮▮▮</span> modPod</h1>__ERROR__
+<form method="post" action="/login"><label for="username">Gebruikersnaam</label><input id="username" name="username" value="ej" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+<label for="password">Wachtwoord</label><input id="password" name="password" type="password" autocomplete="current-password" maxlength="256" required>
+<button type="submit">Inloggen</button></form><small>Je blijft 30 dagen ingelogd op dit apparaat.</small></main></html>"""
+
+
 class Handler(BaseHTTPRequestHandler):
-    def allowed(self):
+    def trusted(self):
         if not getattr(self.server, "proxy", False):
             self.origin = f"http://127.0.0.1:{self.server.server_port}"
-            if self.headers.get_all("Host") == [self.origin[7:]]:
-                return True
-        elif (self.client_address[0] == "192.168.1.10"
-              and self.headers.get_all("Host") == ["modpod.anna340.nl"]
-              and self.headers.get_all("X-Forwarded-Proto") == ["https"]):
-            self.origin = "https://modpod.anna340.nl"
-            if secrets.compare_digest(self.headers.get("Authorization", "").encode(), self.server.auth):
-                return True
-            self.send_response(401)
-            self.send_header("WWW-Authenticate", 'Basic realm="modPod"')
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
+            return self.headers.get_all("Host") == [self.origin[7:]]
+        self.origin = "https://modpod.anna340.nl"
+        return (self.client_address[0] == getattr(self.server, "proxy_ip", "192.168.1.10")
+                and self.headers.get_all("Host") in (["modpod.anna340.nl"], ["modpod.anna340.nl:443"])
+                and self.headers.get_all("X-Forwarded-Proto") == ["https"])
+
+    def logged_in(self):
+        if not getattr(self.server, "proxy", False):
+            return True
+        try:
+            cookie = SimpleCookie()
+            cookie.load(self.headers.get("Cookie", ""))
+            return COOKIE in cookie and self.server.auth.valid(cookie[COOKIE].value)
+        except (CookieError, ValueError):
             return False
-        self.send_error(403)
+
+    def login_page(self, error="", status=200):
+        # Only fixed application messages reach this template.
+        body = LOGIN.replace("__ERROR__", f'<p role="alert">{error}</p>' if error else "").encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+        if status == 429:
+            self.send_header("Retry-After", "60")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def allowed(self):
+        if not self.trusted():
+            self.send_error(403)
+            return False
+        if self.logged_in():
+            return True
+        if self.command == "GET" and self.path == "/":
+            self.login_page()
+        else:
+            self.send_error(401, "Log opnieuw in")
         return False
 
+    def session_redirect(self, cookie):
+        self.send_response(303)
+        self.send_header("Location", "/")
+        self.send_header("Set-Cookie", cookie)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def login(self):
+        if (not self.trusted() or not getattr(self.server, "proxy", False)
+                or self.headers.get_all("Origin") != [self.origin]):
+            return self.send_error(403)
+        if self.path == "/logout":
+            return self.session_redirect(session_cookie(logout=True))
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 8192 or self.headers.get_content_type() != "application/x-www-form-urlencoded":
+                raise ValueError
+            fields = parse_qs(self.rfile.read(length).decode("utf-8"), strict_parsing=True, max_num_fields=4)
+            username, = fields["username"]
+            password, = fields["password"]
+        except (ValueError, KeyError, UnicodeError):
+            return self.login_page("Vul je gebruikersnaam en wachtwoord in.", 400)
+        valid = self.server.auth.check_password(username, password)
+        if valid is None:
+            return self.login_page("Te veel pogingen. Wacht een minuut.", 429)
+        if not valid:
+            return self.login_page("Gebruikersnaam of wachtwoord onjuist.", 401)
+        self.session_redirect(session_cookie(self.server.auth.issue()))
+
     def do_POST(self):
+        if self.path in ("/login", "/logout"):
+            return self.login()
         if not self.allowed():
             return
         if (self.path != "/action"
@@ -509,7 +579,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/job":
             content, mime = json.dumps(self.server.queue.job.copy()), "application/json"
         elif self.path == "/":
-            content, mime = PAGE.replace("__TOKEN__", self.server.token), "text/html"
+            content, mime = PAGE.replace("__TOKEN__", self.server.token).replace("__LOGOUT__", "" if getattr(self.server, "proxy", False) else "hidden"), "text/html"
         elif self.path in {"/data", "/tasks"}:
             content = json.dumps(tasks() if self.path == "/tasks" else snapshot(self.server.root, self.server.queue))
             mime = "application/json"
@@ -520,7 +590,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", mime + "; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -535,22 +605,31 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--npm", action="store_true", help="Extra listener voor modpod.anna340.nl via NPM")
+    parser.add_argument("--reset-password", action="store_true", help="Nieuw vast wachtwoord instellen; bestaande browsersessies vervallen")
     args = parser.parse_args()
+    if args.reset_password and not args.npm:
+        parser.error("Gebruik --reset-password samen met --npm.")
     with ExitStack() as stack:
         server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", args.port), Handler))
         server.root = args.root
         server.token = secrets.token_hex(32)
         server.queue = Queue(args.root, snapshot)
         if args.npm:
-            password = getpass.getpass("Eigen modPod-wachtwoord voor deze sessie (min. 16 tekens): ")
-            if len(password) < 16 or not password.isascii() or not password.isprintable() or not password.strip():
-                parser.error("Gebruik minstens 16 afdrukbare ASCII-tekens.")
-            if password != getpass.getpass("Herhaal je modPod-wachtwoord: "):
-                parser.error("Wachtwoorden verschillen.")
+            try:
+                path = config_path()
+                if args.reset_password or not path.exists():
+                    password = getpass.getpass("Kies een vast modPod-wachtwoord (min. 12 tekens): ")
+                    if password != getpass.getpass("Herhaal je modPod-wachtwoord: "):
+                        parser.error("Wachtwoorden verschillen.")
+                    auth = Auth.create(path, password)
+                    del password
+                else:
+                    auth = Auth(path)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                parser.error(f"Wachtwoordbestand: {exc}. Gebruik indien nodig --reset-password.")
             remote = stack.enter_context(ThreadingHTTPServer(("192.168.1.7", server.server_port), Handler))
             remote.proxy = True
-            remote.auth = b"Basic " + base64.b64encode(("ej:" + password).encode())
-            del password
+            remote.auth = auth
             remote.token = secrets.token_hex(32)
             remote.root, remote.queue = server.root, server.queue
             Thread(target=remote.serve_forever, daemon=True).start()
